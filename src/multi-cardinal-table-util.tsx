@@ -11,8 +11,16 @@ export interface BlankNodePseudoKey {
     kind: "bnode",
 }
 
-// NOTE: Unbound pseudo-keys will be added here
-export type PseudoKey = BlankNodePseudoKey;
+/**
+ * Key value that stands for an unbound key variable. Unlike `null`, it constrains the variable to
+ * be unbound, so rows in which the variable has a value do not belong to this key.
+ */
+export interface UnboundPseudoKey {
+    type: "pseudo-key",
+    kind: "unbound",
+}
+
+export type PseudoKey = BlankNodePseudoKey | UnboundPseudoKey;
 
 export type KeyValue = RdfTerm | PseudoKey | null;
 
@@ -30,8 +38,9 @@ export interface MulticardinalTableData {
         /**
          * Id column values.
          *
-         * If the value is null, it's unbound. A pseudo-key stands for a group of values, see
-         * `PseudoKey`.
+         * A pseudo-key stands for a group of values (including the absence of a value), see
+         * `PseudoKey`. If the value is null, the value is unknown and the variable is not
+         * constrained.
          */
         idValues: { [name: string]: KeyValue },
         /**

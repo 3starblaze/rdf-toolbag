@@ -1,7 +1,7 @@
 import { expect, test, describe } from 'vitest'
 import { Parser } from '@traqula/parser-sparql-1-1';
 import { blankPatterns, formatKeyQuery, parseKeyQueryResults } from './granular-compact-pagination';
-import { blankNodePseudoKey } from './pseudo-key';
+import { blankNodePseudoKey, unboundPseudoKey } from './pseudo-key';
 import type { SparqlTableResult, RdfTerm } from '@/sparql_queries';
 
 describe('formatKeyQuery', () => {
@@ -159,7 +159,7 @@ describe('parseKeyQueryResults', () => {
     }).toThrow('Results do not include all vars!');
   });
 
-  test('handles unbound variables as null', () => {
+  test('handles unbound variables as unbound pseudo-keys', () => {
     const table: SparqlTableResult = {
       head: {
         vars: ['item', 'name', 'optional_field'],
@@ -184,7 +184,7 @@ describe('parseKeyQueryResults', () => {
     expect(result[0]).toEqual({
       item: { type: 'literal', value: 'item1' },
       name: { type: 'literal', value: 'Alice' },
-      optional_field: null,
+      optional_field: unboundPseudoKey,
     });
   });
 
@@ -308,7 +308,7 @@ describe('blank node pseudo-keys', () => {
 
     expect(parseKeyQueryResults({ table, idVars: ['a', 'b'], blankVars: ['a'] })).toEqual([
       { a: blankNodePseudoKey, b: { type: 'literal', value: 'x' } },
-      { a: blankNodePseudoKey, b: null },
+      { a: blankNodePseudoKey, b: unboundPseudoKey },
     ]);
   });
 

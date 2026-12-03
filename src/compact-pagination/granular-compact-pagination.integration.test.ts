@@ -6,15 +6,17 @@ import { JenaQueryStoreProvider } from "@/test-util/JenaQueryStore";
 import { createCellBatcher, batchByColumn } from "@/multicardinal-table/cell-batcher";
 import type { KeyValue } from "@/multi-cardinal-table-util";
 import { fetchKeys } from "./granular-compact-pagination";
-import { blankNodePseudoKey, isPseudoKey } from "./pseudo-key";
+import { blankNodePseudoKey, isBlankNodePseudoKey, unboundPseudoKey } from "./pseudo-key";
 import type { CellRequest } from "./cell";
 
 const ex = "https://example.com/";
 
-// NOTE: Blank node pseudo-key is written as "B", unbound as "-" and other values by their value
+// NOTE: Blank node pseudo-key is written as "B", unbound pseudo-key as "-" and other values by
+// their value
 function fmtKeyValue(value: KeyValue): string {
-  if (value === null) return "-";
-  if (isPseudoKey(value)) return "B";
+  if (value === null) return "null";
+  if (isBlankNodePseudoKey(value)) return "B";
+  if (value.type === "pseudo-key") return "-";
   return value.value.replace(ex, "");
 }
 
@@ -152,6 +154,46 @@ function testPseudoKeys({ name, provider }: { name: string, provider: QueryStore
       // NOTE: Loaded separately, since a batch has at most one request per cell
       const limited = await batcher.load(request(blankNodePseudoKey, blankNodePseudoKey, 1), signal);
       expect(limited.values).toHaveLength(1);
+    });
+
+    test("cells of unbound pseudo-keys contain only the values of rows where the key is unbound", async () => {
+      const batcher = createCellBatcher({
+        baseQuery: baseQuery(""),
+        idVars: ["s", "k"],
+        queryCallback: ({ query }) => store.executeQuery({ query }),
+        batchingStrategy: batchByColumn,
+      });
+      const signal = new AbortController().signal;
+      const request = (s: KeyValue, k: KeyValue): CellRequest => ({ column: "v", key: { s, k }, limit: 10 });
+
+      const cells = await Promise.all([
+        request(blankNodePseudoKey, unboundPseudoKey),
+        request({ type: "uri", value: `${ex}b` }, unboundPseudoKey),
+        // NOTE: ex:a has a bound key, so there is no unbound cell for it
+        request({ type: "uri", value: `${ex}a` }, unboundPseudoKey),
+        request(blankNodePseudoKey, blankNodePseudoKey),
+      ].map((it) => batcher.load(it, signal)));
+
+      const values = cells.map((cell) => cell.values.map((it) => it.value).toSorted());
+      expect(values).toEqual([["7", "8"], ["2"], [], ["5", "6"]]);
+    });
+
+    test("every fetched key has cells with values", async () => {
+      const queryToWrap = baseQuery("ORDER BY ?s ?k");
+      const { runQuery } = trackedRunner();
+      const keys = await fetchKeys({ queryToWrap, idVars: ["s", "k"], groupOffset: 0, groupLimit: 100, runQuery });
+      expect(keys.some((key) => key.k === unboundPseudoKey)).toBe(true);
+      expect(keys.every((key) => Object.values(key).every((it) => it !== null))).toBe(true);
+
+      const batcher = createCellBatcher({
+        baseQuery: queryToWrap,
+        idVars: ["s", "k"],
+        queryCallback: ({ query }) => store.executeQuery({ query }),
+        batchingStrategy: batchByColumn,
+      });
+      const signal = new AbortController().signal;
+      const cells = await Promise.all(keys.map((key) => batcher.load({ column: "v", key, limit: 10 }, signal)));
+      cells.forEach((cell) => expect(cell.values.length).toBeGreaterThan(0));
     });
 
     test("cell limit of a pseudo-key counts values, not blank nodes", async () => {

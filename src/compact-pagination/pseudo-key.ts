@@ -1,6 +1,8 @@
-import type { BlankNodePseudoKey, KeyValue, PseudoKey } from "@/multi-cardinal-table-util";
+import type { BlankNodePseudoKey, KeyValue, PseudoKey, UnboundPseudoKey } from "@/multi-cardinal-table-util";
 
 export const blankNodePseudoKey: BlankNodePseudoKey = { type: "pseudo-key", kind: "bnode" };
+
+export const unboundPseudoKey: UnboundPseudoKey = { type: "pseudo-key", kind: "unbound" };
 
 export function isPseudoKey(value: KeyValue | undefined): value is PseudoKey {
   return value?.type === "pseudo-key";
@@ -8,6 +10,10 @@ export function isPseudoKey(value: KeyValue | undefined): value is PseudoKey {
 
 export function isBlankNodePseudoKey(value: KeyValue | undefined): value is BlankNodePseudoKey {
   return isPseudoKey(value) && value.kind === "bnode";
+}
+
+export function isUnboundPseudoKey(value: KeyValue | undefined): value is UnboundPseudoKey {
+  return isPseudoKey(value) && value.kind === "unbound";
 }
 
 const xsdString = "http://www.w3.org/2001/XMLSchema#string";

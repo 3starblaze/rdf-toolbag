@@ -1,6 +1,6 @@
 import { formatPaginatedQuery } from "@/compact-pagination/granular-compact-pagination";
 import { type CellRequest, type MCTCell } from "@/compact-pagination/cell";
-import { blankNodePseudoKey, blankPseudoKeyMarker, keyValueId, pseudoKeyVar } from "@/compact-pagination/pseudo-key";
+import { blankNodePseudoKey, blankPseudoKeyMarker, keyValueId, pseudoKeyVar, unboundPseudoKey } from "@/compact-pagination/pseudo-key";
 import type { KeyValue } from "@/multi-cardinal-table-util";
 import type { RdfTerm, SparqlTableResult } from "@/sparql_queries";
 import type { Props } from "./shared";
@@ -34,13 +34,15 @@ function cellId(cell: Pick<CellRequest, "column" | "key">, idVars: string[]): st
 type Binding = SparqlTableResult["results"]["bindings"][number];
 
 /**
- * Key of the cell that a result row of a cell query belongs to. Pseudo-key vars are not projected,
- * their pseudo-key var tells which pseudo-key they are.
+ * Key of the cell that a result row of a cell query belongs to. Blank pseudo-key vars are not
+ * projected, their pseudo-key var tells which pseudo-key they are. Id vars missing from the row are
+ * unbound pseudo-keys.
  */
 function bindingKey(binding: Binding, idVars: string[]): CellRequest["key"] {
   return Object.fromEntries(idVars.map((idVar) => {
     const isBlank = binding[pseudoKeyVar(idVar)]?.value === blankPseudoKeyMarker;
-    const value: KeyValue = isBlank ? blankNodePseudoKey : binding[idVar] ?? null;
+    // NOTE: Every row of a cell query has its id vars bound, unless the key is an unbound pseudo-key
+    const value: KeyValue = isBlank ? blankNodePseudoKey : binding[idVar] ?? unboundPseudoKey;
     return [idVar, value] as const;
   }));
 }

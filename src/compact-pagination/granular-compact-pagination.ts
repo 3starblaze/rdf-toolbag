@@ -6,7 +6,7 @@ import type { MulticardinalTableData } from "@/multi-cardinal-table-util";
 import { splitQueryPreamble } from "@/query-util";
 import type { SparqlTableResult } from "@/sparql_queries";
 import { formatCellQuery, type CellRequest } from "./cell";
-import { blankNodePseudoKey, pseudoKeyVar } from "./pseudo-key";
+import { blankNodePseudoKey, pseudoKeyVar, unboundPseudoKey } from "./pseudo-key";
 
 /**
  * Filters that keep the rows whose `blankVars` are blank nodes and whose other id vars are not.
@@ -69,7 +69,9 @@ function keyQueryVars(idVars: string[], blankVars: string[]): string[] {
  *
  * Without `blankVars` it retrieves the keys that contain no blank node. With `blankVars` it
  * retrieves the keys in which exactly those id vars are blank nodes. Those vars are collapsed into
- * blank node pseudo-keys by `parseKeyQueryResults`.
+ * blank node pseudo-keys by `parseKeyQueryResults`, which also turns unbound id vars into unbound
+ * pseudo-keys. DISTINCT already makes all unbound values of an id var a single key and ORDER BY
+ * places them before the bound ones (or after, when descending).
  */
 export function formatKeyQuery({
   queryToWrap,
@@ -120,7 +122,7 @@ export function parseKeyQueryResults({
   return table.results.bindings.map((it) => {
     const entries = idVars.map((varName) => [
       varName,
-      blankVars.includes(varName) ? blankNodePseudoKey : it[varName] ?? null,
+      blankVars.includes(varName) ? blankNodePseudoKey : it[varName] ?? unboundPseudoKey,
     ] as const);
     return Object.fromEntries(entries);
   });

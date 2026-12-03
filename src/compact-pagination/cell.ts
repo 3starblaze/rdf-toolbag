@@ -3,7 +3,7 @@ import { findVars } from "@/query-util";
 import type { RdfTerm } from "@/sparql_queries";
 import { Option, MutableHashMap, Data, Equal } from "effect";
 import { fmtVars, formatTermAsLiteral } from "./util";
-import { blankPseudoKeyMarker, isBlankNodePseudoKey, pseudoKeyVar } from "./pseudo-key";
+import { blankPseudoKeyMarker, isBlankNodePseudoKey, isUnboundPseudoKey, pseudoKeyVar } from "./pseudo-key";
 
 type CellKey = MulticardinalTableData["rows"][number]["idValues"];
 
@@ -45,6 +45,7 @@ function formatKeyFilters(
     const item = valueMap[varName];
     if (!item) return [];
     if (isBlankNodePseudoKey(item)) return `FILTER(isBLANK(?${varName}))`;
+    if (isUnboundPseudoKey(item)) return `FILTER(!BOUND(?${varName}))`;
     return `FILTER(?${varName} = ${formatTermAsLiteral(item)})`;
   }).join("\n");
 }

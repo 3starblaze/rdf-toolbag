@@ -61,9 +61,16 @@ export function PseudoKeyDisplay({
       </p>
     );
   }
+  if (pseudoKey.kind === "unbound") {
+    return (
+      <p className="overflow-hidden text-ellipsis text-gray-400" title="No value">
+        <span className="whitespace-nowrap">∅</span>
+      </p>
+    );
+  }
 }
 
-/** Shows a key value. An unbound key value is shown as an empty cell. */
+/** Shows a key value. A null key value (unknown, not constrained) is shown as an empty cell. */
 export function KeyDisplay({
   value,
 }: {
