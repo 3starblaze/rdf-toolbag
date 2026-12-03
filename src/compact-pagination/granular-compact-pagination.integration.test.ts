@@ -85,29 +85,28 @@ function testPseudoKeys({ name, provider }: { name: string, provider: QueryStore
       return pages.flat();
     }
 
-    test("collapses blank node keys into one pseudo-key placed first", async () => {
+    test("collapses blank node keys into one pseudo-key", async () => {
       const keys = await fetchPage(baseQuery(""), ["s"], 0, 100);
-      expect(keys[0]).toEqual("B");
-      expect(keys.slice(1).toSorted()).toEqual(["a", "a2", "b"]);
+      expect(keys.toSorted()).toEqual(["B", "a", "a2", "b"]);
     });
 
-    test("places keys with blank nodes first", async () => {
+    test("orders keys like SPARQL: unbound, then blank nodes, then other terms", async () => {
       for (const pageSize of [1, 2, 3, 100]) {
         const keys = await fetchAllPages(baseQuery("ORDER BY ?s ?k"), ["s", "k"], pageSize);
-        expect(keys).toEqual(["B B", "B -", "B x", "B y", "a2 B", "a x", "b -"]);
+        expect(keys).toEqual(["B -", "B B", "B x", "B y", "a x", "a2 B", "b -"]);
       }
     });
 
-    test("places keys with blank nodes last when the first id var is DESC", async () => {
+    test("reverses the order of pseudo-keys when DESC", async () => {
       for (const pageSize of [1, 2, 3, 100]) {
         const keys = await fetchAllPages(baseQuery("ORDER BY DESC(?s) DESC(?k)"), ["s", "k"], pageSize);
-        expect(keys).toEqual(["b -", "a x", "a2 B", "B y", "B x", "B -", "B B"]);
+        expect(keys).toEqual(["b -", "a2 B", "a x", "B y", "B x", "B B", "B -"]);
       }
     });
 
-    test("finds keys with blank nodes on a page far after the other keys", async () => {
+    test("finds pseudo-keys on a page after the other keys", async () => {
       const keys = await fetchPage(baseQuery("ORDER BY DESC(?s) DESC(?k)"), ["s", "k"], 5, 2);
-      expect(keys).toEqual(["B -", "B B"]);
+      expect(keys).toEqual(["B B", "B -"]);
     });
 
     test("pages keep their size and do not repeat pseudo-keys without ORDER BY", async () => {
@@ -118,10 +117,10 @@ function testPseudoKeys({ name, provider }: { name: string, provider: QueryStore
       }
     });
 
-    test("sends the key queries of a page in parallel", async () => {
+    test("sends a single key query per page", async () => {
       const { stats, runQuery } = trackedRunner();
-      await fetchKeys({ queryToWrap: baseQuery("ORDER BY ?s"), idVars: ["s"], groupOffset: 1, groupLimit: 2, runQuery });
-      expect(stats).toEqual({ count: 2, inFlight: 0, maxInFlight: 2 });
+      await fetchKeys({ queryToWrap: baseQuery("ORDER BY ?s ?k"), idVars: ["s", "k"], groupOffset: 1, groupLimit: 2, runQuery });
+      expect(stats.count).toEqual(1);
     });
 
     test("cells of pseudo-keys contain the values of every blank node", async () => {

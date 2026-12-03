@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react';
 import { expect, waitFor } from 'storybook/test';
 import type { SparqlTableResult, RdfTerm } from '@/sparql_queries';
 import type { PaginationState } from '@tanstack/react-table';
+import { keyRankVar, keyValueVar } from '@/compact-pagination/granular-compact-pagination';
 
 const meta = {
   title: "multicardinal-table/MultiCardinalTable",
@@ -27,10 +28,18 @@ interface Group {
 
 const lit = (v: string): RdfTerm => ({ type: "literal", value: v });
 
+// NOTE: Key queries return the rank and value of each id var, see `formatKeyQuery`. The mock
+// datasets have no blank nodes or unbound keys, so every key is ranked as a term.
 function withKeys(idVars: string[], keys: Group["idValues"][]): SparqlTableResult {
+  const termRank: RdfTerm = { type: "literal", value: "2" };
   return {
-    head: { vars: idVars },
-    results: { bindings: keys },
+    head: { vars: idVars.flatMap((it) => [keyRankVar(it), keyValueVar(it)]) },
+    results: {
+      bindings: keys.map((key) => Object.fromEntries(Object.entries(key).flatMap(([idVar, term]) => [
+        [keyRankVar(idVar), termRank],
+        [keyValueVar(idVar), term],
+      ]))),
+    },
   };
 }
 
@@ -60,10 +69,8 @@ function inferLimitOffset(query: string): { limit: number, offset: number } | nu
   return { limit: Number(reRes[1]), offset: Number(reRes[2]) };
 }
 
-// NOTE: Keys with blank nodes are fetched by their own key queries. The mock datasets have no blank
-// nodes, so those queries have no results.
-function isBlankKeyQuery(query: string) {
-  return !query.includes(PROP_NAME_VAR) && /FILTER\s*\(\s*isBLANK/i.test(query);
+function isKeyQuery(query: string) {
+  return !query.includes(PROP_NAME_VAR);
 }
 
 /**
@@ -79,8 +86,6 @@ function datasetCallback(idVars: string[], groups: Group[]): QueryCallback {
         restValues: Object.fromEntries(Object.entries(restValues).filter(([column]) => columns.has(column))),
       })));
     }
-
-    if (isBlankKeyQuery(query)) return withKeys(idVars, []);
 
     const limitOffset = inferLimitOffset(query);
     const keys = groups.map((it) => it.idValues);
@@ -527,14 +532,16 @@ export const QueryFailure: Story = {
   },
 };
 
+const SLOW_QUERY_KEY = { "key0": lit("AA"), "key1": lit("BB") };
+
 export const SlowSuccessfulQuery: Story = {
   args: {
     ...defaultArgs,
     idVars: ["key0", "key1"],
     queryCallback: async (args) => delayed(1000, async () => {
-      if (isBlankKeyQuery(args.query)) return withKeys(["key0", "key1"], []);
+      if (isKeyQuery(args.query)) return withKeys(["key0", "key1"], [SLOW_QUERY_KEY]);
       return withCells([{
-        idValues: { "key0": lit("AA"), "key1": lit("BB") },
+        idValues: SLOW_QUERY_KEY,
         restValues: { "value0": [lit("query successful")] },
       }]);
     })(),
@@ -563,10 +570,11 @@ export const SlowQueryFailThenSucceed: Story = {
     idVars: ["key0", "key1"],
     queryCallback: async (args) => delayed(1000, async () => {
       if (flakyQuery.failing) throw new Error("womp womp");
-      if (isBlankKeyQuery(args.query)) return withKeys(["key0", "key1"], []);
+
+      if (isKeyQuery(args.query)) return withKeys(["key0", "key1"], [SLOW_QUERY_KEY]);
 
       return withCells([{
-        idValues: { "key0": lit("AA"), "key1": lit("BB") },
+        idValues: SLOW_QUERY_KEY,
         restValues: { "value0": [lit("query successful")] },
       }]);
     })(),
