@@ -18,15 +18,12 @@ import {
   type Props,
   type Row,
 } from "./shared";
-import {
-  formatKeyQuery,
-  parseKeyQueryResults,
-} from "@/compact-pagination/granular-compact-pagination";
+import { fetchKeys } from "@/compact-pagination/granular-compact-pagination";
 import { cellsToMulticardinalTable, initialCellRequests, type CellRequest } from "@/compact-pagination/cell";
 import { createCellBatcher, defaultBatchingStrategy, type BatchingStrategy } from "./cell-batcher";
 import { valueEqual } from "@/func-util";
 import { findVars } from "@/query-util";
-import { TermDisplay } from "./TermDisplay";
+import { KeyDisplay } from "./TermDisplay";
 import { ValueCell } from "./ValueCell";
 
 type QueryCallback = Props["queryCallback"];
@@ -52,19 +49,13 @@ export function useKeyValues({
 }) {
     return useQuery({
         queryKey: ["useKeyValues", { queryToWrap, idVars, groupLimit, groupOffset }],
-        queryFn: async ({ signal }): Promise<ReturnType<typeof parseKeyQueryResults>> => {
-            const query = formatKeyQuery({
-                queryToWrap,
-                idVars,
-                groupLimit,
-                groupOffset,
-            });
-
-            const table = await queryCallback({ query, signal });
-            const res = parseKeyQueryResults({ table, idVars });
-
-            return res;
-        },
+        queryFn: ({ signal }) => fetchKeys({
+            queryToWrap,
+            idVars,
+            groupLimit,
+            groupOffset,
+            runQuery: (query) => queryCallback({ query, signal }),
+        }),
     })
 }
 
@@ -199,10 +190,7 @@ function getColumns(
         accessorFn: (row) => row.idValues[idCol],
         ...(renderHeader && { header: () => renderHeader(idCol) }),
         cell: ({ getValue }) => {
-            const val = getValue<Row["idValues"][string]>();
-            return (
-                val ? <TermDisplay term={val} /> : <div></div>
-            );
+            return <KeyDisplay value={getValue<Row["idValues"][string]>()} />;
         },
     }));
 

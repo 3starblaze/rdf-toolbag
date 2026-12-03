@@ -1,5 +1,7 @@
 import { Fragment } from "react";
 import type { RdfTerm } from "@/sparql_queries";
+import type { KeyValue, PseudoKey } from "@/multi-cardinal-table-util";
+import { isPseudoKey } from "@/compact-pagination/pseudo-key";
 
 // NOTE: Browsers do not break lines after "/" by default, so a zero-width <wbr /> is placed after each one
 function withSlashBreaks(value: string) {
@@ -45,4 +47,29 @@ export function TermDisplay({
       </p>
     );
   }
+}
+
+export function PseudoKeyDisplay({
+  pseudoKey,
+}: {
+  pseudoKey: PseudoKey,
+}): React.ReactNode {
+  if (pseudoKey.kind === "bnode") {
+    return (
+      <p className="overflow-hidden text-ellipsis text-gray-400" title="Any blank node">
+        <span className="whitespace-nowrap">_:*</span>
+      </p>
+    );
+  }
+}
+
+/** Shows a key value. An unbound key value is shown as an empty cell. */
+export function KeyDisplay({
+  value,
+}: {
+  value: KeyValue,
+}): React.ReactNode {
+  if (value === null) return <div></div>;
+  if (isPseudoKey(value)) return <PseudoKeyDisplay pseudoKey={value} />;
+  return <TermDisplay term={value} />;
 }

@@ -1,6 +1,8 @@
 import { formatPaginatedQuery } from "@/compact-pagination/granular-compact-pagination";
-import { multicardinalTableToCells, type CellRequest, type MCTCell } from "@/compact-pagination/cell";
-import { tableToMulticardinalTable } from "@/compact-pagination";
+import { type CellRequest, type MCTCell } from "@/compact-pagination/cell";
+import { blankNodePseudoKey, blankPseudoKeyMarker, keyValueId, pseudoKeyVar } from "@/compact-pagination/pseudo-key";
+import type { KeyValue } from "@/multi-cardinal-table-util";
+import type { RdfTerm, SparqlTableResult } from "@/sparql_queries";
 import type { Props } from "./shared";
 
 type QueryCallback = Props["queryCallback"];
@@ -26,7 +28,21 @@ export const batchByColumn: BatchingStrategy = (cellRequests) => {
 export const defaultBatchingStrategy: BatchingStrategy = batchByColumn;
 
 function cellId(cell: Pick<CellRequest, "column" | "key">, idVars: string[]): string {
-  return JSON.stringify([cell.column, idVars.map((idVar) => cell.key[idVar] ?? null)]);
+  return JSON.stringify([cell.column, idVars.map((idVar) => keyValueId(cell.key[idVar]))]);
+}
+
+type Binding = SparqlTableResult["results"]["bindings"][number];
+
+/**
+ * Key of the cell that a result row of a cell query belongs to. Pseudo-key vars are not projected,
+ * their pseudo-key var tells which pseudo-key they are.
+ */
+function bindingKey(binding: Binding, idVars: string[]): CellRequest["key"] {
+  return Object.fromEntries(idVars.map((idVar) => {
+    const isBlank = binding[pseudoKeyVar(idVar)]?.value === blankPseudoKeyMarker;
+    const value: KeyValue = isBlank ? blankNodePseudoKey : binding[idVar] ?? null;
+    return [idVar, value] as const;
+  }));
 }
 
 /**
@@ -58,18 +74,22 @@ async function fetchCellBatch({
   });
 
   const resultingTable = await queryCallback({ query, signal });
-  const tableData = tableToMulticardinalTable({ propNameVar, propValVar, resultingTable });
-  // NOTE: The limit passed here is only used to build the cells and is overwritten below.
-  const maxLimit = Math.max(...cellRequests.map((it) => it.limit));
-  const cells = multicardinalTableToCells(tableData, maxLimit);
 
-  const cellsById = new Map(cells.map((it) => [cellId(it, idVars), it]));
+  // NOTE: Values are deduplicated per cell, in case the endpoint returns the same row twice
+  const valuesById = new Map<string, Map<string, RdfTerm>>();
+  resultingTable.results.bindings.forEach((binding) => {
+    const id = cellId({ column: binding[propNameVar].value, key: bindingKey(binding, idVars) }, idVars);
+    const value = binding[propValVar];
+    const values = valuesById.get(id) ?? new Map<string, RdfTerm>();
+    values.set(JSON.stringify(keyValueId(value)), value);
+    valuesById.set(id, values);
+  });
 
   return cellRequests.map((cellRequest) => ({
     column: cellRequest.column,
     key: cellRequest.key,
     limit: cellRequest.limit,
-    values: cellsById.get(cellId(cellRequest, idVars))?.values ?? [],
+    values: [...(valuesById.get(cellId(cellRequest, idVars))?.values() ?? [])],
   }));
 }
 

@@ -54,17 +54,16 @@ function withCells(groups: Group[]): SparqlTableResult {
   };
 }
 
-function inferPagination(query: string): PaginationState | null {
+function inferLimitOffset(query: string): { limit: number, offset: number } | null {
   const reRes = query.match(/LIMIT\s+(\d+)\s+OFFSET\s+(\d+)/);
-
   if (!reRes) return null;
+  return { limit: Number(reRes[1]), offset: Number(reRes[2]) };
+}
 
-  const pageSize = Number(reRes[1]);
-
-  return {
-    pageIndex: Number(reRes[2]) / pageSize,
-    pageSize,
-  };
+// NOTE: Keys with blank nodes are fetched by their own key queries. The mock datasets have no blank
+// nodes, so those queries have no results.
+function isBlankKeyQuery(query: string) {
+  return !query.includes(PROP_NAME_VAR) && /FILTER\s*\(\s*isBLANK/i.test(query);
 }
 
 /**
@@ -81,10 +80,12 @@ function datasetCallback(idVars: string[], groups: Group[]): QueryCallback {
       })));
     }
 
-    const pagination = inferPagination(query);
+    if (isBlankKeyQuery(query)) return withKeys(idVars, []);
+
+    const limitOffset = inferLimitOffset(query);
     const keys = groups.map((it) => it.idValues);
-    const pageKeys = pagination
-      ? keys.slice(pagination.pageIndex * pagination.pageSize, (pagination.pageIndex + 1) * pagination.pageSize)
+    const pageKeys = limitOffset
+      ? keys.slice(limitOffset.offset, limitOffset.offset + limitOffset.limit)
       : keys;
 
     return withKeys(idVars, pageKeys);
@@ -530,12 +531,13 @@ export const SlowSuccessfulQuery: Story = {
   args: {
     ...defaultArgs,
     idVars: ["key0", "key1"],
-    queryCallback: delayed(1000, async () => {
+    queryCallback: async (args) => delayed(1000, async () => {
+      if (isBlankKeyQuery(args.query)) return withKeys(["key0", "key1"], []);
       return withCells([{
         idValues: { "key0": lit("AA"), "key1": lit("BB") },
         restValues: { "value0": [lit("query successful")] },
       }]);
-    }),
+    })(),
   },
   play: async ({ canvas, step }) => {
     await step("Spinner is shown while loading", async () => {
@@ -559,14 +561,15 @@ export const SlowQueryFailThenSucceed: Story = {
   args: {
     ...defaultArgs,
     idVars: ["key0", "key1"],
-    queryCallback: delayed(1000, async () => {
+    queryCallback: async (args) => delayed(1000, async () => {
       if (flakyQuery.failing) throw new Error("womp womp");
+      if (isBlankKeyQuery(args.query)) return withKeys(["key0", "key1"], []);
 
       return withCells([{
         idValues: { "key0": lit("AA"), "key1": lit("BB") },
         restValues: { "value0": [lit("query successful")] },
       }]);
-    }),
+    })(),
   },
   play: async ({ canvas, userEvent, step }) => {
     flakyQuery.failing = true;

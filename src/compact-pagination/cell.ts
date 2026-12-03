@@ -3,6 +3,7 @@ import { findVars } from "@/query-util";
 import type { RdfTerm } from "@/sparql_queries";
 import { Option, MutableHashMap, Data, Equal } from "effect";
 import { fmtVars, formatTermAsLiteral } from "./util";
+import { blankPseudoKeyMarker, isBlankNodePseudoKey, pseudoKeyVar } from "./pseudo-key";
 
 type CellKey = MulticardinalTableData["rows"][number]["idValues"];
 
@@ -40,15 +41,12 @@ function formatKeyFilters(
   varNames: string[],
   valueMap: MulticardinalTableData["rows"][number]["idValues"],
 ): string {
-  const definedBinds = varNames.flatMap((varName) => {
+  return varNames.flatMap((varName) => {
     const item = valueMap[varName];
     if (!item) return [];
-    return { varName, value: formatTermAsLiteral(item)};
-  });
-
-  return definedBinds
-    .map(({ varName, value }) => `FILTER(?${varName} = ${value})`)
-    .join("\n");
+    if (isBlankNodePseudoKey(item)) return `FILTER(isBLANK(?${varName}))`;
+    return `FILTER(?${varName} = ${formatTermAsLiteral(item)})`;
+  }).join("\n");
 }
 
 export function formatCellQuery({
@@ -64,55 +62,23 @@ export function formatCellQuery({
   propValVar: string,
   baseQuery: string,
 }) {
-  return `SELECT DISTINCT ${fmtVars([...idVars, propNameVar, propValVar])} WHERE {
+  // NOTE: Blank vars are replaced by their pseudo-key var, so that DISTINCT and LIMIT count values
+  // instead of blank nodes
+  const blankVars = idVars.filter((it) => isBlankNodePseudoKey(key[it]));
+  const selectedVars = [
+    ...idVars.filter((it) => !blankVars.includes(it)),
+    ...blankVars.map(pseudoKeyVar),
+    propNameVar,
+    propValVar,
+  ];
+
+  return `SELECT DISTINCT ${fmtVars(selectedVars)} WHERE {
       {${baseQuery}}
       ${formatKeyFilters(idVars, key)}
+      ${blankVars.map((it) => `BIND("${blankPseudoKeyMarker}" AS ?${pseudoKeyVar(it)})`).join("\n      ")}
       BIND("${column}" AS ?${propNameVar})
       BIND(?${column} AS ?${propValVar})
     } LIMIT ${limit}`;
-}
-
-export function multicardinalTableToCells(
-  data: MulticardinalTableData,
-  limit: number,
-): MCTCell[] {
-  const { restCols, rows } = data;
-
-  const unmergedCells = rows.flatMap((it) => restCols.map((column) => ({
-    column,
-    key: it.idValues,
-    limit,
-    values: it.restValues[column],
-  }) satisfies MCTCell));
-
-
-  const collector = MutableHashMap.empty<CellKey, MCTCell[]>();
-
-  // NOTE: Group by key
-  unmergedCells.forEach((cell) => {
-    const key = cell.key;
-
-    collector.pipe(MutableHashMap.modifyAt(key, (cells) => {
-      const current = Option.getOrElse(cells, () => []);
-      return Option.some([...current, cell]);
-    }));
-  });
-
-  // NOTE: Merge each group
-  return collector
-    .pipe(MutableHashMap.values)
-    .flatMap((cells) => {
-      // NOTE: Shouldn't happen but handling this explicitly just in case
-      if (cells.length === 0) return [];
-      // NOTE: These will be the same
-      const { column, key, limit } = cells[0];
-      return {
-        column,
-        key,
-        limit,
-        values: cells.flatMap((it) => it.values),
-      } satisfies MCTCell;
-    });
 }
 
 // NOTE: Data.struct/Data.array only compare nested values by value if those are Data values too,

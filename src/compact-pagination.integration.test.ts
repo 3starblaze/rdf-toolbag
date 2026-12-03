@@ -13,6 +13,7 @@ import { QLeverQueryStoreProvider } from "./test-util/QLeverQueryStore";
 import { JenaQueryStoreProvider } from "./test-util/JenaQueryStore";
 import { optimize } from "./query-util";
 import { produce } from "immer";
+import { isPseudoKey } from "./compact-pagination/pseudo-key";
 
 type Row = MulticardinalTableData["rows"][number];
 
@@ -50,7 +51,8 @@ function makeRowSorter(keys: string[]) {
     if (v0 === null) return -1;
     if (v1 === null) return 1;
 
-    return (v0?.value || "").localeCompare(v1?.value || "");
+    const text = (v: typeof v0) => (v && !isPseudoKey(v) ? v.value : "");
+    return text(v0).localeCompare(text(v1));
   }
 
   function compareRecursive(
@@ -81,7 +83,7 @@ function expectEquivalentRows({
     return {
       idValues: Object.fromEntries(
         Object.entries(row.idValues)
-          .map(([k, v]) => [k, v ? normalizeDatatype(v) : null] as const)
+          .map(([k, v]) => [k, v && !isPseudoKey(v) ? normalizeDatatype(v) : v] as const)
       ),
       restValues: Object.fromEntries(
         Object.entries(row.restValues)
