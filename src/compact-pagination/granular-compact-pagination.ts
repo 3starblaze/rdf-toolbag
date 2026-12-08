@@ -4,7 +4,7 @@ import { AstFactory, type Ordering } from '@traqula/rules-sparql-1-1';
 import { fmtVars, formatTermAsLiteral, getOrderModifier, lineAwareIndent } from "@/compact-pagination/util";
 import type { MulticardinalTableData } from "@/multi-cardinal-table-util";
 import { splitQueryPreamble } from "@/query-util";
-import type { SparqlTableResult } from "@/sparql_queries";
+import type { RdfTerm, SparqlTableResult } from "@/sparql_queries";
 import { formatCellQuery, type CellRequest } from "./cell";
 import { blankNodePseudoKey, isBlankNodePseudoKey, isUnboundPseudoKey, pseudoKeyVar, unboundPseudoKey } from "./pseudo-key";
 
@@ -45,25 +45,41 @@ function formatKeyBinds(idVar: string): string[] {
 }
 
 /**
+ * Condition that holds when `expr` is the same term as `term`, like `sameTerm` (which QLever does
+ * not implement). It is never an error.
+ *
+ * NOTE: `=` does not work here. It compares the values of known datatypes, so it holds for
+ * different terms of the same value (`1`, `01`), and it is a type error for terms it cannot compare,
+ * such as literals of an unknown datatype or, in QLever, a number and a string or an IRI and a
+ * literal. An error in the exclusion FILTER drops the row, so keys would be skipped.
+ *
+ * NOTE: The parts of `term` are taken by the same functions as those of `expr`, so that both are
+ * normalized alike. QLever stores some literals by their value: for `"1.0"^^xsd:decimal` results
+ * show `"1.0"`, but `STR` gives `"1"` and `DATATYPE` gives `xsd:double`.
+ */
+function formatSameTerm(expr: string, term: RdfTerm): string {
+  const formatted = formatTermAsLiteral(term);
+  if (term.type === "uri") return `(isIRI(${expr}) && ${expr} = ${formatted})`;
+  if (term.type !== "literal") throw new Error(`Unexpected key term type: ${term.type}`);
+  // NOTE: Some engines do not give the datatype of a language tagged literal
+  const datatype = term["xml:lang"] ? [] : [`DATATYPE(${expr}) = DATATYPE(${formatted})`];
+  return `(${[
+    `isLITERAL(${expr})`,
+    // NOTE: Language tags are case-insensitive. `LCASE` also keeps QLever from rewriting the
+    // comparison into a language filter, which keeps the wrong rows when the query has ORDER BY
+    `LCASE(LANG(${expr})) = LCASE(LANG(${formatted}))`,
+    ...datatype,
+    `STR(${expr}) = STR(${formatted})`,
+  ].join(" && ")})`;
+}
+
+/**
  * Condition that holds for the key query rows of `key`. It compares rank and value vars, so that it
  * also matches pseudo-keys. A null value matches anything.
  *
  * NOTE: The value var is only compared once the rank says it is bound.
  *
- * NOTE: Values are compared with `=` to keep the query simple, although DISTINCT tells keys apart by
- * `sameTerm` (which QLever does not implement). The two differ for literals only:
- * - `=` compares the values of known datatypes, so it also holds for different terms of the same
- *   value, such as `1`, `01`, `1.0` and `"1"^^xsd:int`, or dates of the same instant in other time
- *   zones. Excluding one of them excludes the others too, and those keys are never shown on any
- *   page. This only happens in stores that keep the lexical form; QLever stores such literals by
- *   their value.
- * - `=` is a type error for two literals that are not the same term but cannot be told apart, such
- *   as literals of an unknown datatype (and, by the spec, a string and a number). Unless another
- *   excluded key matches the row, the error makes the whole FILTER fail and the row is dropped, so
- *   its key is skipped as well.
- * - Language tags may be compared case-sensitively, depending on the engine.
- * If this becomes a problem, compare `isIRI`/`isLITERAL`, `STR`, `LANG` and `DATATYPE` of the value
- * instead, which works like `sameTerm` and is never an error.
+ * NOTE: Values are not compared with `=`, see `formatSameTerm`.
  */
 function formatKeyMatch(idVars: string[], key: Key): string {
   const conditions = idVars.flatMap((idVar) => {
@@ -72,7 +88,7 @@ function formatKeyMatch(idVars: string[], key: Key): string {
     if (!value) return [];
     if (isUnboundPseudoKey(value)) return [`${rankVar} = ${keyRanks.unbound}`];
     if (isBlankNodePseudoKey(value)) return [`${rankVar} = ${keyRanks.bnode}`];
-    return [`(${rankVar} = ${keyRanks.term} && ?${keyValueVar(idVar)} = ${formatTermAsLiteral(value)})`];
+    return [`(${rankVar} = ${keyRanks.term} && ${formatSameTerm(`?${keyValueVar(idVar)}`, value)})`];
   });
   return conditions.length === 0 ? "true" : conditions.join(" && ");
 }

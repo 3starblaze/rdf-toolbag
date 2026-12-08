@@ -85,10 +85,16 @@ describe('formatKeyQuery', () => {
 
     expect(result).toBeValidSparqlQuery();
     expect(result).not.toContain('OFFSET');
+    const int = '"1"^^<http://www.w3.org/2001/XMLSchema#integer>';
     expect(result).toContain(
-      '((?__keyRank_item = 2 && ?__keyValue_item = <http://example.com/a>)'
-      + ' && (?__keyRank_name = 2 && ?__keyValue_name = "1"^^<http://www.w3.org/2001/XMLSchema#integer>))',
+      '((?__keyRank_item = 2 && (isIRI(?__keyValue_item) && ?__keyValue_item = <http://example.com/a>))'
+      + ' && (?__keyRank_name = 2 && (isLITERAL(?__keyValue_name)'
+      + ` && LCASE(LANG(?__keyValue_name)) = LCASE(LANG(${int}))`
+      + ` && DATATYPE(?__keyValue_name) = DATATYPE(${int})`
+      + ` && STR(?__keyValue_name) = STR(${int}))))`,
     );
+    // NOTE: `=` on literals can be a type error, which would drop the row, see `formatSameTerm`
+    expect(result).not.toMatch(/\?__keyValue_name = "/);
     expect(result).toContain('(?__keyRank_item = 1 && ?__keyRank_name = 0)');
     expect(result).toContain('(?__keyRank_item = 0 && ?__keyRank_name = 1)');
   });
@@ -103,7 +109,8 @@ describe('formatKeyQuery', () => {
 
     expect(result).toBeValidSparqlQuery();
     expect(result).toContain('ORDER BY');
-    expect(result).toMatch(/\?__keyValue_b\s*=\s*"x"@en/);
+    expect(result).toMatch(/LCASE\(\s*LANG\(\s*\?__keyValue_b\s*\)\s*\)\s*=\s*LCASE\(\s*LANG\(\s*"x"@en\s*\)\s*\)/);
+    expect(result).toMatch(/STR\(\s*\?__keyValue_b\s*\)\s*=\s*STR\(\s*"x"@en\s*\)/);
   });
 
   test('excluded literal values are escaped', () => {

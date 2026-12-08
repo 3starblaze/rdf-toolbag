@@ -51,7 +51,31 @@ _:t4 ex:p2 "t4" ; ex:j2 2 .
 _:t5 ex:p2 "t5" .
 ex:e ex:p2 "e1" ; ex:j2 _:j2 .
 ex:e2 ex:p2 "e2" .
+
+ex:f1 ex:p3 "f1" ; ex:k3 "a"^^ex:custom .
+ex:f2 ex:p3 "f2" ; ex:k3 "b"^^ex:custom .
+ex:f3 ex:p3 "f3" ; ex:k3 1 .
+ex:f4 ex:p3 "f4" ; ex:k3 "01"^^<http://www.w3.org/2001/XMLSchema#integer> .
+ex:f5 ex:p3 "f5" ; ex:k3 1.0 .
+ex:f6 ex:p3 "f6" ; ex:k3 "1"^^<http://www.w3.org/2001/XMLSchema#int> .
+ex:f7 ex:p3 "f7" ; ex:k3 "1" .
+ex:f8 ex:p3 "f8" ; ex:k3 "a"@en .
+ex:f9 ex:p3 "f9" ; ex:k3 "a"@en-US .
+ex:f10 ex:p3 "f10" ; ex:k3 "true"^^<http://www.w3.org/2001/XMLSchema#boolean> .
+ex:f11 ex:p3 "f11" ; ex:k3 "2020-01-01T00:00:00Z"^^<http://www.w3.org/2001/XMLSchema#dateTime> .
+ex:f12 ex:p3 "f12" ; ex:k3 "2020-01-01T02:00:00+02:00"^^<http://www.w3.org/2001/XMLSchema#dateTime> .
+ex:f13 ex:p3 "f13" ; ex:k3 _:k7 .
+ex:f14 ex:p3 "f14" .
+ex:f15 ex:p3 "f15" ; ex:k3 ex:a .
 `;
+
+// NOTE: Key values that `=` cannot tell apart: literals of an unknown datatype (a type error),
+// different terms of the same value and literals of incomparable datatypes
+const trickyEqualityQuery = (orderBy: string) => `PREFIX ex: <${ex}>
+SELECT ?s ?k ?v WHERE {
+  ?s ex:p3 ?v .
+  OPTIONAL { ?s ex:k3 ?k . }
+} ${orderBy}`;
 
 // NOTE: Three key columns with every kind of key: terms, blank node and unbound pseudo-keys, and
 // literals with a language tag, a datatype or characters that need escaping
@@ -109,6 +133,8 @@ function testPseudoKeys({ name, provider }: { name: string, provider: QueryStore
         const page = await fetchPage(queryToWrap, idVars, pages.flat(), pageSize);
         pages.push(page);
         if (page.length < pageSize) break;
+        // NOTE: A key that is not excluded comes back on every page, so the loop would never end
+        expect(pages.length, "too many pages, a key is not excluded").toBeLessThan(100);
       }
       pages.slice(0, -1).forEach((page) => expect(page).toHaveLength(pageSize));
       return pages.flat().map(fmtKey(idVars));
@@ -235,6 +261,19 @@ function testPseudoKeys({ name, provider }: { name: string, provider: QueryStore
         expect(stats.count).toEqual(5);
       }
     });
+
+    test("pages neither overlap nor skip keys that `=` cannot compare or tell apart", async () => {
+      const idVars = ["k"];
+      for (const orderBy of ["", "ORDER BY ?k", "ORDER BY DESC(?k)"]) {
+        const queryToWrap = trickyEqualityQuery(orderBy);
+        const all = (await fetchPage(queryToWrap, idVars, [], 100)).map(fmtKey(idVars)).toSorted();
+        // NOTE: Page size 1 excludes every earlier key, so every pair of keys is compared
+        for (const pageSize of [1, 2, 5]) {
+          const keys = await fetchAllPages(queryToWrap, idVars, pageSize);
+          expect(keys.toSorted(), `${orderBy || "no ORDER BY"}, page size ${pageSize}`).toEqual(all);
+        }
+      }
+    }, 300_000);
 
     test("pages neither overlap nor skip keys when the order changes between queries", async () => {
       const idVars = ["s", "k", "j"];
