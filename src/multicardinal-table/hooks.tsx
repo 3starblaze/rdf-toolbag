@@ -1,7 +1,9 @@
 import {
-    useQueries,
+  queryOptions,
+  useQueries,
   useQuery,
   useQueryClient,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -18,7 +20,7 @@ import {
   type Props,
   type Row,
 } from "./shared";
-import { fetchKeys } from "@/compact-pagination/granular-compact-pagination";
+import { fetchKeys, type Key } from "@/compact-pagination/granular-compact-pagination";
 import { cellsToMulticardinalTable, initialCellRequests, type CellRequest } from "@/compact-pagination/cell";
 import { createCellBatcher, defaultBatchingStrategy, type BatchingStrategy } from "./cell-batcher";
 import { valueEqual } from "@/func-util";
@@ -30,33 +32,94 @@ type QueryCallback = Props["queryCallback"];
 
 
 /** One key more than a page, so that a full result means there is a next page. */
-export function lookaheadKeyLimit(pagination: PaginationState) {
+export function lookaheadKeyLimit(pagination: Pick<PaginationState, "pageSize">) {
     return pagination.pageSize + 1;
+}
+
+export interface KeyPage {
+    /** Keys of the page, followed by the lookahead key if there is a next page. */
+    keys: Key[],
+    /** Keys of every earlier page, without their lookahead keys. */
+    previousKeys: Key[],
+}
+
+/**
+ * Keys of the page and of every earlier page, without the lookahead key. The next page excludes them.
+ */
+export function fetchedKeys(page: KeyPage, pageSize: number): Key[] {
+    return [...page.previousKeys, ...page.keys.slice(0, pageSize)];
+}
+
+interface KeyPageArgs {
+    queryClient: QueryClient,
+    queryCallback: QueryCallback,
+    queryToWrap: string,
+    idVars: string[],
+    pageSize: number,
+    pageIndex: number,
+}
+
+export function keyPageQueryKey({
+    queryToWrap,
+    idVars,
+    pageSize,
+    pageIndex,
+}: Pick<KeyPageArgs, "queryToWrap" | "idVars" | "pageSize" | "pageIndex">) {
+    return ["useKeyPage", { queryToWrap, idVars, pageSize, pageIndex }] as const;
+}
+
+/**
+ * Each key page has its own cache entry. Without ORDER BY the key order may differ between queries,
+ * so a page is not fetched with OFFSET but by excluding the keys of every earlier page. The earlier
+ * page is loaded from the cache, or fetched first if it is not there.
+ *
+ * NOTE: Pages are never refetched or dropped once they are loaded. A refetched page could hold other
+ * keys than the one the later pages excluded, and then pages would overlap or skip keys.
+ */
+export function keyPageQueryOptions(args: KeyPageArgs) {
+    const { queryClient, queryCallback, queryToWrap, idVars, pageSize, pageIndex } = args;
+
+    return queryOptions({
+        queryKey: keyPageQueryKey(args),
+        queryFn: async ({ signal }): Promise<KeyPage> => {
+            const previousKeys = pageIndex === 0
+                ? []
+                : fetchedKeys(
+                    await queryClient.ensureQueryData(keyPageQueryOptions({ ...args, pageIndex: pageIndex - 1 })),
+                    pageSize,
+                );
+            const keys = await fetchKeys({
+                queryToWrap,
+                idVars,
+                excludedKeys: previousKeys,
+                groupLimit: lookaheadKeyLimit({ pageSize }),
+                runQuery: (query) => queryCallback({ query, signal }),
+            });
+            return { keys, previousKeys };
+        },
+        staleTime: Infinity,
+        gcTime: Infinity,
+    });
 }
 
 export function useKeyValues({
   queryCallback,
-  groupLimit,
-  groupOffset,
+  pageSize,
+  pageIndex,
   idVars,
   queryToWrap,
 }: {
   queryCallback: QueryCallback,
   queryToWrap: string,
   idVars: string[],
-  groupLimit: number,
-  groupOffset: number,
+  pageSize: number,
+  pageIndex: number,
 }) {
+    const queryClient = useQueryClient();
     return useQuery({
-        queryKey: ["useKeyValues", { queryToWrap, idVars, groupLimit, groupOffset }],
-        queryFn: ({ signal }) => fetchKeys({
-            queryToWrap,
-            idVars,
-            groupLimit,
-            groupOffset,
-            runQuery: (query) => queryCallback({ query, signal }),
-        }),
-    })
+        ...keyPageQueryOptions({ queryClient, queryCallback, queryToWrap, idVars, pageSize, pageIndex }),
+        select: (page) => page.keys,
+    });
 }
 
 function cellQueryKey({
@@ -296,8 +359,8 @@ export function useTable({
   queryToWrap: string,
 }) {
     const keyValuesQuery = useKeyValues({
-        groupLimit: lookaheadKeyLimit(pagination),
-        groupOffset: pagination.pageIndex * pagination.pageSize,
+        pageSize: pagination.pageSize,
+        pageIndex: pagination.pageIndex,
         idVars,
         queryCallback,
         queryToWrap,

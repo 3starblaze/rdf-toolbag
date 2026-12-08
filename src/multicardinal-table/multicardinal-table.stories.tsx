@@ -63,10 +63,22 @@ function withCells(groups: Group[]): SparqlTableResult {
   };
 }
 
-function inferLimitOffset(query: string): { limit: number, offset: number } | null {
-  const reRes = query.match(/LIMIT\s+(\d+)\s+OFFSET\s+(\d+)/);
-  if (!reRes) return null;
-  return { limit: Number(reRes[1]), offset: Number(reRes[2]) };
+function inferLimit(query: string): number | null {
+  const reRes = query.match(/LIMIT\s+(\d+)\s*$/);
+  return reRes ? Number(reRes[1]) : null;
+}
+
+/**
+ * Whether the key query excludes `key`, see `formatKeyQuery`. Every key that is left out is one
+ * `||` alternative of the exclusion filter, which compares each key value with `=`.
+ */
+function isExcludedKey(query: string, key: Group["idValues"]): boolean {
+  const exclusion = query.match(/FILTER\(!\(([\s\S]*)\)\)\s*\}\s*LIMIT/)?.[1];
+  if (!exclusion) return false;
+  return exclusion.split("||").some((alternative) => {
+    const values = [...alternative.matchAll(/\?__keyValue_(\w+) = "([^"]*)"/g)];
+    return values.length > 0 && values.every(([, idVar, value]) => key[idVar]?.value === value);
+  });
 }
 
 function isKeyQuery(query: string) {
@@ -74,7 +86,8 @@ function isKeyQuery(query: string) {
 }
 
 /**
- * Serves key queries (paginated by LIMIT/OFFSET) and cell queries from an in-memory dataset.
+ * Serves key queries (paginated by LIMIT and excluded keys) and cell queries from an in-memory
+ * dataset.
  */
 function datasetCallback(idVars: string[], groups: Group[]): QueryCallback {
   return async ({ query }) => {
@@ -87,11 +100,9 @@ function datasetCallback(idVars: string[], groups: Group[]): QueryCallback {
       })));
     }
 
-    const limitOffset = inferLimitOffset(query);
-    const keys = groups.map((it) => it.idValues);
-    const pageKeys = limitOffset
-      ? keys.slice(limitOffset.offset, limitOffset.offset + limitOffset.limit)
-      : keys;
+    const limit = inferLimit(query);
+    const keys = groups.map((it) => it.idValues).filter((key) => !isExcludedKey(query, key));
+    const pageKeys = limit === null ? keys : keys.slice(0, limit);
 
     return withKeys(idVars, pageKeys);
   };
@@ -348,7 +359,8 @@ export const ResetsToFirstPageWhenQueryChanges: Story = {
         .slice(sentBeforeChange)
         .filter((query) => !query.includes(PROP_NAME_VAR));
       expect(keyQueriesAfterChange.length).toBeGreaterThan(0);
-      keyQueriesAfterChange.forEach((query) => expect(query).toContain("OFFSET 0"));
+      // NOTE: Only the first page excludes no keys
+      keyQueriesAfterChange.forEach((query) => expect(query).not.toContain("FILTER"));
     });
 
     await step("Pagination still works after the reset", async () => {
@@ -436,6 +448,67 @@ export const HidesEmptyColumns: Story = {
 
     await step("Column without any values is hidden", () => {
       expect(canvas.queryByText("value1")).not.toBeInTheDocument();
+    });
+  },
+};
+
+// NOTE: Every key query sent by `KeyPagesAreCached`
+const sentKeyQueries: string[] = [];
+
+export const KeyPagesAreCached: Story = {
+  args: {
+    ...defaultArgs,
+    idVars: ["key0", "key1"],
+    queryCallback: datasetCallback([], []),
+  },
+  render: (args) => {
+    const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 10 });
+    const queryCallback = useMemo<QueryCallback>(() => {
+      // NOTE: Cleared on mount, since the first page is queried before `play` runs
+      sentKeyQueries.length = 0;
+      const callback = datasetCallback(["key0", "key1"], pagedGroups());
+      return async (queryArgs) => {
+        if (isKeyQuery(queryArgs.query)) sentKeyQueries.push(queryArgs.query);
+        return callback(queryArgs);
+      };
+    }, []);
+
+    return (
+      <MultiCardinalTableServer
+        {...args}
+        queryCallback={queryCallback}
+        pagination={pagination}
+        onPaginationChange={setPagination}
+      />
+    );
+  },
+  play: async ({ canvas, userEvent, canvasElement, step }) => {
+    const currentPageNumber = canvasElement.querySelector('[data-current-page]');
+
+    await waitForLoaded(canvas);
+
+    await step("Second page excludes the keys of the first page", async () => {
+      await userEvent.click(canvas.getByText(">"));
+
+      expect(currentPageNumber).toHaveTextContent("2");
+      await waitFor(() => expect(canvas.getByText("B10")).toBeInTheDocument());
+      expect(sentKeyQueries).toHaveLength(2);
+      const secondPageQuery = sentKeyQueries[1];
+      expect(secondPageQuery).not.toContain("OFFSET");
+      [...Array(10).keys()].forEach((i) => expect(secondPageQuery).toContain(`"B${i}"`));
+      // NOTE: The lookahead key of the first page is not excluded, it is the first key of this page
+      expect(secondPageQuery).not.toContain(`"B10"`);
+    });
+
+    await step("Earlier pages come from the cache", async () => {
+      await userEvent.click(canvas.getByText("<"));
+
+      expect(currentPageNumber).toHaveTextContent("1");
+      await waitFor(() => expect(canvas.getByText("B0")).toBeInTheDocument());
+
+      await userEvent.click(canvas.getByText(">"));
+      await waitFor(() => expect(canvas.getByText("B10")).toBeInTheDocument());
+      expect(sentKeyQueries).toHaveLength(2);
     });
   },
 };

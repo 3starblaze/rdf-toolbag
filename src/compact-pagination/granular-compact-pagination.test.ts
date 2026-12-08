@@ -13,20 +13,20 @@ describe('formatKeyQuery', () => {
     const result = formatKeyQuery({
       queryToWrap: baseQuery,
       idVars: [],
-      groupOffset: 0,
+      excludedKeys: [],
       groupLimit: 10,
     });
 
     expect(result).toContain('SELECT DISTINCT');
     expect(result).toContain('LIMIT 10');
-    expect(result).toContain('OFFSET 0');
+    expect(result).not.toContain('OFFSET');
   });
 
   test('queryToWrap without ORDER BY', () => {
     const result = formatKeyQuery({
       queryToWrap: baseQuery,
       idVars: ['item', 'name'],
-      groupOffset: 0,
+      excludedKeys: [],
       groupLimit: 10,
     });
 
@@ -46,13 +46,12 @@ describe('formatKeyQuery', () => {
     const result = formatKeyQuery({
       queryToWrap: queryWithOrder,
       idVars: ['item', 'name'],
-      groupOffset: 5,
+      excludedKeys: [],
       groupLimit: 20,
     });
 
     expect(result).toBeValidSparqlQuery();
     expect(result).toContain('LIMIT 20');
-    expect(result).toContain('OFFSET 5');
     // Should preserve ORDER BY from original query
     expect(result).toContain('ORDER BY');
   });
@@ -61,19 +60,69 @@ describe('formatKeyQuery', () => {
     const result = formatKeyQuery({
       queryToWrap: baseQuery,
       idVars: ['item'],
-      groupOffset: 100,
+      excludedKeys: [],
       groupLimit: 50,
     });
 
     expect(result).toContain('LIMIT 50');
-    expect(result).toContain('OFFSET 100');
+    expect(result).not.toContain('OFFSET');
+    expect(result).not.toContain('FILTER');
+  });
+
+  test('excluded keys are filtered out by their rank and value vars', () => {
+    const uri: RdfTerm = { type: 'uri', value: 'http://example.com/a' };
+    const typed: RdfTerm = { type: 'literal', value: '1', datatype: 'http://www.w3.org/2001/XMLSchema#integer' };
+    const result = formatKeyQuery({
+      queryToWrap: baseQuery,
+      idVars: ['item', 'name'],
+      excludedKeys: [
+        { item: uri, name: typed },
+        { item: blankNodePseudoKey, name: unboundPseudoKey },
+        { item: unboundPseudoKey, name: blankNodePseudoKey },
+      ],
+      groupLimit: 10,
+    });
+
+    expect(result).toBeValidSparqlQuery();
+    expect(result).not.toContain('OFFSET');
+    expect(result).toContain(
+      '((?__keyRank_item = 2 && ?__keyValue_item = <http://example.com/a>)'
+      + ' && (?__keyRank_name = 2 && ?__keyValue_name = "1"^^<http://www.w3.org/2001/XMLSchema#integer>))',
+    );
+    expect(result).toContain('(?__keyRank_item = 1 && ?__keyRank_name = 0)');
+    expect(result).toContain('(?__keyRank_item = 0 && ?__keyRank_name = 1)');
+  });
+
+  test('excluded keys with ORDER BY are still a valid query', () => {
+    const result = formatKeyQuery({
+      queryToWrap: 'SELECT * WHERE { ?a ?p ?b } ORDER BY ?a ?b',
+      idVars: ['a', 'b'],
+      excludedKeys: [{ a: blankNodePseudoKey, b: { type: 'literal', value: 'x', 'xml:lang': 'en' } }],
+      groupLimit: 10,
+    });
+
+    expect(result).toBeValidSparqlQuery();
+    expect(result).toContain('ORDER BY');
+    expect(result).toMatch(/\?__keyValue_b\s*=\s*"x"@en/);
+  });
+
+  test('excluded literal values are escaped', () => {
+    const result = formatKeyQuery({
+      queryToWrap: baseQuery,
+      idVars: ['name'],
+      excludedKeys: [{ name: { type: 'literal', value: 'say "hi"\\\n' } }],
+      groupLimit: 10,
+    });
+
+    expect(result).toBeValidSparqlQuery();
+    expect(result).toContain('"say \\"hi\\"\\\\\\n"');
   });
 
   test('id vars in ORDER BY are replaced by their rank and value vars', () => {
     const result = formatKeyQuery({
       queryToWrap: 'SELECT * WHERE { ?a ?p ?b . ?a ?q ?c } ORDER BY ?a DESC(?b) ?c',
       idVars: ['a', 'b'],
-      groupOffset: 0,
+      excludedKeys: [],
       groupLimit: 10,
     });
 
@@ -88,7 +137,7 @@ describe('formatKeyQuery', () => {
     const result = formatKeyQuery({
       queryToWrap: 'SELECT * WHERE { ?a ?p ?b }',
       idVars: ['a', 'b'],
-      groupOffset: 0,
+      excludedKeys: [],
       groupLimit: 10,
     });
 

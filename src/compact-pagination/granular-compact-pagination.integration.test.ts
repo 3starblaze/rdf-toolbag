@@ -1,11 +1,13 @@
 import { beforeAll, describe, expect, test } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+import { fetchedKeys, keyPageQueryOptions } from "@/multicardinal-table/hooks";
 import type { QueryStore, QueryStoreProvider } from "@/test-util/QueryStore";
 import { OxigraphQueryStoreProvider } from "@/test-util/OxigraphQueryStore";
 import { QLeverQueryStoreProvider } from "@/test-util/QLeverQueryStore";
 import { JenaQueryStoreProvider } from "@/test-util/JenaQueryStore";
 import { createCellBatcher, batchByColumn } from "@/multicardinal-table/cell-batcher";
 import type { KeyValue } from "@/multi-cardinal-table-util";
-import { fetchKeys } from "./granular-compact-pagination";
+import { fetchKeys, type Key } from "./granular-compact-pagination";
 import { blankNodePseudoKey, isBlankNodePseudoKey, unboundPseudoKey } from "./pseudo-key";
 import type { CellRequest } from "./cell";
 
@@ -17,6 +19,7 @@ function fmtKeyValue(value: KeyValue): string {
   if (value === null) return "null";
   if (isBlankNodePseudoKey(value)) return "B";
   if (value.type === "pseudo-key") return "-";
+  if (value.type === "literal" && value["xml:lang"]) return `${value.value}@${value["xml:lang"]}`;
   return value.value.replace(ex, "");
 }
 
@@ -35,7 +38,29 @@ _:s7 ex:p "7" .
 _:s8 ex:p "7" .
 _:s9 ex:p "7" .
 _:s10 ex:p "8" .
+
+ex:c ex:p2 "c1" ; ex:k2 "plain" ; ex:j2 1 .
+ex:c2 ex:p2 "c2" ; ex:k2 "plain"@en ; ex:j2 2 .
+ex:d ex:p2 "d1" ; ex:k2 "say \\"hi\\"\\n" ; ex:j2 1 .
+ex:d2 ex:p2 "d2" ; ex:k2 42 ; ex:j2 _:j1 .
+ex:d3 ex:p2 "d3" ; ex:k2 "2020-01-01"^^<http://www.w3.org/2001/XMLSchema#date> .
+_:t1 ex:p2 "t1" ; ex:k2 _:k5 ; ex:j2 1 .
+_:t2 ex:p2 "t2" ; ex:k2 _:k6 .
+_:t3 ex:p2 "t3" ; ex:k2 "plain" .
+_:t4 ex:p2 "t4" ; ex:j2 2 .
+_:t5 ex:p2 "t5" .
+ex:e ex:p2 "e1" ; ex:j2 _:j2 .
+ex:e2 ex:p2 "e2" .
 `;
+
+// NOTE: Three key columns with every kind of key: terms, blank node and unbound pseudo-keys, and
+// literals with a language tag, a datatype or characters that need escaping
+const mixedQuery = (orderBy: string) => `PREFIX ex: <${ex}>
+SELECT ?s ?k ?j ?v WHERE {
+  ?s ex:p2 ?v .
+  OPTIONAL { ?s ex:k2 ?k . }
+  OPTIONAL { ?s ex:j2 ?j . }
+} ${orderBy}`;
 
 const baseQuery = (orderBy: string) => `PREFIX ex: <${ex}>
 SELECT ?s ?k ?v WHERE {
@@ -67,27 +92,51 @@ function testPseudoKeys({ name, provider }: { name: string, provider: QueryStore
       return { stats, runQuery };
     }
 
-    async function fetchPage(queryToWrap: string, idVars: string[], groupOffset: number, groupLimit: number) {
+    const fmtKey = (idVars: string[]) => (key: Key) => idVars.map((it) => fmtKeyValue(key[it])).join(" ");
+
+    async function fetchPage(queryToWrap: string, idVars: string[], excludedKeys: Key[], groupLimit: number) {
       const { runQuery } = trackedRunner();
-      const keys = await fetchKeys({ queryToWrap, idVars, groupOffset, groupLimit, runQuery });
-      return keys.map((key) => idVars.map((it) => fmtKeyValue(key[it])).join(" "));
+      return await fetchKeys({ queryToWrap, idVars, excludedKeys, groupLimit, runQuery });
     }
 
-    /** Fetches every page and checks that each one except the last is full. */
+    /**
+     * Fetches every page, each one excluding the keys of the earlier ones, and checks that each one
+     * except the last is full.
+     */
     async function fetchAllPages(queryToWrap: string, idVars: string[], pageSize: number) {
-      const pages = [];
-      for (let pageIndex = 0; ; pageIndex++) {
-        const page = await fetchPage(queryToWrap, idVars, pageIndex * pageSize, pageSize);
+      const pages: Key[][] = [];
+      for (;;) {
+        const page = await fetchPage(queryToWrap, idVars, pages.flat(), pageSize);
         pages.push(page);
         if (page.length < pageSize) break;
       }
       pages.slice(0, -1).forEach((page) => expect(page).toHaveLength(pageSize));
-      return pages.flat();
+      return pages.flat().map(fmtKey(idVars));
+    }
+
+    /** Fetches every page through the key page cache, in the order of `pageIndexes`. */
+    async function fetchCachedPages(queryToWrap: string, idVars: string[], pageSize: number, pageIndexes: number[]) {
+      const queryClient = new QueryClient();
+      const { stats, runQuery } = trackedRunner();
+      const pages = new Map<number, string[]>();
+      for (const pageIndex of pageIndexes) {
+        const page = await queryClient.fetchQuery(keyPageQueryOptions({
+          queryClient,
+          queryCallback: ({ query }) => runQuery(query),
+          queryToWrap,
+          idVars,
+          pageSize,
+          pageIndex,
+        }));
+        expect(fetchedKeys(page, pageSize)).toHaveLength(page.previousKeys.length + Math.min(page.keys.length, pageSize));
+        pages.set(pageIndex, page.keys.slice(0, pageSize).map(fmtKey(idVars)));
+      }
+      return { stats, pages };
     }
 
     test("collapses blank node keys into one pseudo-key", async () => {
-      const keys = await fetchPage(baseQuery(""), ["s"], 0, 100);
-      expect(keys.toSorted()).toEqual(["B", "a", "a2", "b"]);
+      const keys = await fetchPage(baseQuery(""), ["s"], [], 100);
+      expect(keys.map(fmtKey(["s"])).toSorted()).toEqual(["B", "a", "a2", "b"]);
     });
 
     test("orders keys like SPARQL: unbound, then blank nodes, then other terms", async () => {
@@ -105,8 +154,109 @@ function testPseudoKeys({ name, provider }: { name: string, provider: QueryStore
     });
 
     test("finds pseudo-keys on a page after the other keys", async () => {
-      const keys = await fetchPage(baseQuery("ORDER BY DESC(?s) DESC(?k)"), ["s", "k"], 5, 2);
-      expect(keys).toEqual(["B B", "B -"]);
+      const queryToWrap = baseQuery("ORDER BY DESC(?s) DESC(?k)");
+      const firstKeys = await fetchPage(queryToWrap, ["s", "k"], [], 5);
+      const keys = await fetchPage(queryToWrap, ["s", "k"], firstKeys, 2);
+      expect(keys.map(fmtKey(["s", "k"]))).toEqual(["B B", "B -"]);
+    });
+
+    test("excluding pseudo-keys only leaves out keys with that pseudo-key combination", async () => {
+      const keys = await fetchPage(baseQuery(""), ["s", "k"], [
+        { s: blankNodePseudoKey, k: unboundPseudoKey },
+        { s: blankNodePseudoKey, k: blankNodePseudoKey },
+        { s: { type: "uri", value: `${ex}a2` }, k: blankNodePseudoKey },
+      ], 100);
+      expect(keys.map(fmtKey(["s", "k"])).toSorted()).toEqual(["B x", "B y", "a x", "b -"]);
+    });
+
+    test("excluding a key that is not in the results changes nothing", async () => {
+      const keys = await fetchPage(baseQuery(""), ["s", "k"], [
+        { s: { type: "uri", value: `${ex}a` }, k: unboundPseudoKey },
+        { s: unboundPseudoKey, k: blankNodePseudoKey },
+      ], 100);
+      expect(keys).toHaveLength(7);
+    });
+
+    test("pages of several key columns with pseudo-keys and literals neither overlap nor skip keys", async () => {
+      const idVars = ["s", "k", "j"];
+      const all = (await fetchPage(mixedQuery(""), idVars, [], 100)).map(fmtKey(idVars)).toSorted();
+      expect(all).toEqual([
+        "B - -",
+        "B - 2",
+        "B B -",
+        "B B 1",
+        "B plain -",
+        "c plain 1",
+        "c2 plain@en 2",
+        "d say \"hi\"\n 1",
+        "d2 42 B",
+        "d3 2020-01-01 -",
+        "e - B",
+        "e2 - -",
+      ]);
+
+      for (const pageSize of [1, 2, 5]) {
+        const keys = await fetchAllPages(mixedQuery(""), idVars, pageSize);
+        expect(keys.toSorted()).toEqual(all);
+      }
+    });
+
+    test("pages of several key columns keep the ORDER BY order", async () => {
+      const idVars = ["s", "k", "j"];
+      const queryToWrap = mixedQuery("ORDER BY ?s DESC(?k) ?j");
+      const all = (await fetchPage(queryToWrap, idVars, [], 100)).map(fmtKey(idVars));
+      expect(all.slice(0, 5)).toEqual(["B plain -", "B B -", "B B 1", "B - -", "B - 2"]);
+      expect(all.slice(5)).toEqual([
+        "c plain 1",
+        "c2 plain@en 2",
+        "d say \"hi\"\n 1",
+        "d2 42 B",
+        "d3 2020-01-01 -",
+        "e - B",
+        "e2 - -",
+      ]);
+
+      for (const pageSize of [1, 3, 4]) {
+        expect(await fetchAllPages(queryToWrap, idVars, pageSize)).toEqual(all);
+      }
+    });
+
+    test("cached key pages neither overlap nor skip keys, in any order of visiting", async () => {
+      const idVars = ["s", "k", "j"];
+      const pageSize = 3;
+      // NOTE: 12 keys are 4 full pages and an empty fifth one
+      for (const pageIndexes of [[0, 1, 2, 3, 4], [3, 0, 4, 1, 2], [4, 2, 0, 1, 3]]) {
+        const { stats, pages } = await fetchCachedPages(mixedQuery(""), idVars, pageSize, pageIndexes);
+        const keys = [0, 1, 2, 3, 4].flatMap((it) => pages.get(it) ?? []);
+        expect(keys).toHaveLength(12);
+        expect(new Set(keys).size).toEqual(12);
+        [0, 1, 2, 3].forEach((it) => expect(pages.get(it)).toHaveLength(pageSize));
+        // NOTE: Every page is fetched once, earlier pages come from the cache
+        expect(stats.count).toEqual(5);
+      }
+    });
+
+    test("pages neither overlap nor skip keys when the order changes between queries", async () => {
+      const idVars = ["s", "k", "j"];
+      const all = (await fetchPage(mixedQuery(""), idVars, [], 100)).map(fmtKey(idVars)).toSorted();
+      // NOTE: ORDER BY RAND() gives every key query its own order, so OFFSET pages would overlap
+      for (const pageSize of [1, 2, 5]) {
+        const keys = await fetchAllPages(mixedQuery("ORDER BY RAND()"), idVars, pageSize);
+        expect(keys.toSorted()).toEqual(all);
+      }
+      const { pages } = await fetchCachedPages(mixedQuery("ORDER BY RAND()"), idVars, 5, [2, 0, 1]);
+      expect([0, 1, 2].flatMap((it) => pages.get(it) ?? []).toSorted()).toEqual(all);
+    });
+
+    test("cached key pages with pseudo-keys in two key columns follow ORDER BY", async () => {
+      const queryToWrap = baseQuery("ORDER BY ?s ?k");
+      const { pages } = await fetchCachedPages(queryToWrap, ["s", "k"], 2, [2, 0, 3, 1]);
+      expect([0, 1, 2, 3].map((it) => pages.get(it))).toEqual([
+        ["B -", "B B"],
+        ["B x", "B y"],
+        ["a x", "a2 B"],
+        ["b -"],
+      ]);
     });
 
     test("pages keep their size and do not repeat pseudo-keys without ORDER BY", async () => {
@@ -119,7 +269,13 @@ function testPseudoKeys({ name, provider }: { name: string, provider: QueryStore
 
     test("sends a single key query per page", async () => {
       const { stats, runQuery } = trackedRunner();
-      await fetchKeys({ queryToWrap: baseQuery("ORDER BY ?s ?k"), idVars: ["s", "k"], groupOffset: 1, groupLimit: 2, runQuery });
+      await fetchKeys({
+        queryToWrap: baseQuery("ORDER BY ?s ?k"),
+        idVars: ["s", "k"],
+        excludedKeys: [{ s: blankNodePseudoKey, k: unboundPseudoKey }],
+        groupLimit: 2,
+        runQuery,
+      });
       expect(stats.count).toEqual(1);
     });
 
@@ -180,7 +336,7 @@ function testPseudoKeys({ name, provider }: { name: string, provider: QueryStore
     test("every fetched key has cells with values", async () => {
       const queryToWrap = baseQuery("ORDER BY ?s ?k");
       const { runQuery } = trackedRunner();
-      const keys = await fetchKeys({ queryToWrap, idVars: ["s", "k"], groupOffset: 0, groupLimit: 100, runQuery });
+      const keys = await fetchKeys({ queryToWrap, idVars: ["s", "k"], excludedKeys: [], groupLimit: 100, runQuery });
       expect(keys.some((key) => key.k === unboundPseudoKey)).toBe(true);
       expect(keys.every((key) => Object.values(key).every((it) => it !== null))).toBe(true);
 

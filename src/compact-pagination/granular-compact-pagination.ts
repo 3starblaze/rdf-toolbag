@@ -1,14 +1,14 @@
 import { Parser } from '@traqula/parser-sparql-1-1';
 import { Generator } from '@traqula/generator-sparql-1-1';
 import { AstFactory, type Ordering } from '@traqula/rules-sparql-1-1';
-import { fmtVars, getOrderModifier, lineAwareIndent } from "@/compact-pagination/util";
+import { fmtVars, formatTermAsLiteral, getOrderModifier, lineAwareIndent } from "@/compact-pagination/util";
 import type { MulticardinalTableData } from "@/multi-cardinal-table-util";
 import { splitQueryPreamble } from "@/query-util";
 import type { SparqlTableResult } from "@/sparql_queries";
 import { formatCellQuery, type CellRequest } from "./cell";
-import { blankNodePseudoKey, pseudoKeyVar, unboundPseudoKey } from "./pseudo-key";
+import { blankNodePseudoKey, isBlankNodePseudoKey, isUnboundPseudoKey, pseudoKeyVar, unboundPseudoKey } from "./pseudo-key";
 
-type Key = MulticardinalTableData["rows"][number]["idValues"];
+export type Key = MulticardinalTableData["rows"][number]["idValues"];
 
 /**
  * Var that tells what kind of value `idVar` has in a key query result, see `keyRanks`.
@@ -45,6 +45,48 @@ function formatKeyBinds(idVar: string): string[] {
 }
 
 /**
+ * Condition that holds for the key query rows of `key`. It compares rank and value vars, so that it
+ * also matches pseudo-keys. A null value matches anything.
+ *
+ * NOTE: The value var is only compared once the rank says it is bound.
+ *
+ * NOTE: Values are compared with `=` to keep the query simple, although DISTINCT tells keys apart by
+ * `sameTerm` (which QLever does not implement). The two differ for literals only:
+ * - `=` compares the values of known datatypes, so it also holds for different terms of the same
+ *   value, such as `1`, `01`, `1.0` and `"1"^^xsd:int`, or dates of the same instant in other time
+ *   zones. Excluding one of them excludes the others too, and those keys are never shown on any
+ *   page. This only happens in stores that keep the lexical form; QLever stores such literals by
+ *   their value.
+ * - `=` is a type error for two literals that are not the same term but cannot be told apart, such
+ *   as literals of an unknown datatype (and, by the spec, a string and a number). Unless another
+ *   excluded key matches the row, the error makes the whole FILTER fail and the row is dropped, so
+ *   its key is skipped as well.
+ * - Language tags may be compared case-sensitively, depending on the engine.
+ * If this becomes a problem, compare `isIRI`/`isLITERAL`, `STR`, `LANG` and `DATATYPE` of the value
+ * instead, which works like `sameTerm` and is never an error.
+ */
+function formatKeyMatch(idVars: string[], key: Key): string {
+  const conditions = idVars.flatMap((idVar) => {
+    const value = key[idVar];
+    const rankVar = `?${keyRankVar(idVar)}`;
+    if (!value) return [];
+    if (isUnboundPseudoKey(value)) return [`${rankVar} = ${keyRanks.unbound}`];
+    if (isBlankNodePseudoKey(value)) return [`${rankVar} = ${keyRanks.bnode}`];
+    return [`(${rankVar} = ${keyRanks.term} && ?${keyValueVar(idVar)} = ${formatTermAsLiteral(value)})`];
+  });
+  return conditions.length === 0 ? "true" : conditions.join(" && ");
+}
+
+/**
+ * Filter that leaves out the key query rows of `excludedKeys`.
+ */
+function formatKeyExclusion(idVars: string[], excludedKeys: Key[]): string[] {
+  if (excludedKeys.length === 0) return [];
+  const matches = excludedKeys.map((key) => `(${formatKeyMatch(idVars, key)})`);
+  return [`FILTER(!(${matches.join("\n  || ")}))`];
+}
+
+/**
  * The order of `queryToWrap`, in which each id var is replaced by its rank and value vars.
  */
 function keyOrderDefs(queryToWrap: string, idVars: string[]): Ordering[] {
@@ -65,16 +107,20 @@ function keyOrderDefs(queryToWrap: string, idVars: string[]): Ordering[] {
  * Each id var is selected as its rank and value vars, so that all blank nodes of an id var are a
  * single key, as are all its unbound values. Ordering by them instead of the id var keeps the
  * SPARQL order: unbound values first, then blank nodes and then other terms.
+ *
+ * Pages are not fetched with OFFSET: without ORDER BY the result order may differ between queries,
+ * so pages could overlap. Instead every key that was already fetched is passed in `excludedKeys`
+ * and the next page is the first `groupLimit` keys of the rest.
  */
 export function formatKeyQuery({
   queryToWrap,
   idVars,
-  groupOffset,
+  excludedKeys,
   groupLimit,
 }: {
   queryToWrap: string,
   idVars: string[],
-  groupOffset: number,
+  excludedKeys: Key[],
   groupLimit: number,
 }) {
   const { preamble, main } = splitQueryPreamble(queryToWrap);
@@ -83,10 +129,9 @@ export function formatKeyQuery({
   const query = `${preamble}SELECT DISTINCT ${fmtVars(selectedVars)}
 WHERE {
 ${lineAwareIndent(`{\n${lineAwareIndent(main)}\n}`)}
-${idVars.flatMap(formatKeyBinds).map(lineAwareIndent).join("\n")}
+${[...idVars.flatMap(formatKeyBinds), ...formatKeyExclusion(idVars, excludedKeys)].map(lineAwareIndent).join("\n")}
 }
-LIMIT ${groupLimit}
-OFFSET ${groupOffset}`;
+LIMIT ${groupLimit}`;
 
   const orderDefs = keyOrderDefs(queryToWrap, idVars);
   if (orderDefs.length === 0) return query;
@@ -132,22 +177,22 @@ export function parseKeyQueryResults({
 }
 
 /**
- * Fetch the keys at `[groupOffset, groupOffset + groupLimit)`.
+ * Fetch the first `groupLimit` keys that are not in `excludedKeys`.
  */
 export async function fetchKeys({
   queryToWrap,
   idVars,
-  groupOffset,
+  excludedKeys,
   groupLimit,
   runQuery,
 }: {
   queryToWrap: string,
   idVars: string[],
-  groupOffset: number,
+  excludedKeys: Key[],
   groupLimit: number,
   runQuery: (query: string) => Promise<SparqlTableResult>,
 }): Promise<Key[]> {
-  const query = formatKeyQuery({ queryToWrap, idVars, groupOffset, groupLimit });
+  const query = formatKeyQuery({ queryToWrap, idVars, excludedKeys, groupLimit });
   return parseKeyQueryResults({ table: await runQuery(query), idVars });
 }
 

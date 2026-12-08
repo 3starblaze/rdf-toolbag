@@ -46,16 +46,26 @@ export function injectOrderBy({
   return generator.generate(newAst);
 }
 
+function escapeStringLiteral(value: string): string {
+  return value.replace(/[\\"\n\r]/g, (char) => ({
+    "\\": "\\\\",
+    "\"": "\\\"",
+    "\n": "\\n",
+    "\r": "\\r",
+  })[char] ?? char);
+}
+
 export function formatTermAsLiteral(item: RdfTerm): string {
     if (item.type === "uri") return `<${item.value}>`;
     if (item.type === "literal") {
+      const value = escapeStringLiteral(item.value);
       // NOTE: If lang is defined, the item should be a string and thus we don't need to check
       // its datatype.
-      if (item["xml:lang"]) return `"${item.value}"@${item["xml:lang"]}`;
+      if (item["xml:lang"]) return `"${value}"@${item["xml:lang"]}`;
       // NOTE: We are assuming that if datatype is defined, it's a URI (and thus is wrapped
       // in angle brackets).
-      if (item.datatype) return `"${item.value}"^^<${item.datatype}>`;
-      return `"${item.value}"`;
+      if (item.datatype) return `"${value}"^^<${item.datatype}>`;
+      return `"${value}"`;
     }
     if (item.type === "bnode") return `_:${item.value}`;
 

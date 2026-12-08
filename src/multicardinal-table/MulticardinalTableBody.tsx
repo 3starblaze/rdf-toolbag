@@ -10,7 +10,7 @@ import {
     TableRow,
 } from "@/components/ui/table";
 import { restValuesPlaceholderId, type Props, type Row } from "./shared";
-import { lookaheadKeyLimit, useKeyValues } from "./hooks";
+import { useKeyValues } from "./hooks";
 import { cn } from "@/lib/utils";
 
 export function MulticardinalTableBody({
@@ -46,8 +46,8 @@ export function MulticardinalTableBody({
     // NOTE: keyValuesQuery is a subset of rowsQuery -- if you have rows, you will have keys
     const keyValuesQuery = useKeyValues({
       queryCallback,
-      groupLimit: lookaheadKeyLimit(pagination),
-      groupOffset: pagination.pageIndex * pagination.pageSize,
+      pageSize: pagination.pageSize,
+      pageIndex: pagination.pageIndex,
       idVars,
       queryToWrap: baseQuery,
     });
