@@ -18,6 +18,11 @@ export interface SelectedProperty {
     alias?: string,
     /** Whether the property must be present. */
     mandatory: boolean,
+    /**
+     * Whether the property is left out of the query's result. A hidden property still binds its
+     * variable, so constraints can refer to it and a mandatory one still has to be present.
+     */
+    hidden?: boolean,
 }
 
 /** Argument of a constraint that refers to the subject itself. */

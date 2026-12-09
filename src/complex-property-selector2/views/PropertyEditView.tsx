@@ -6,7 +6,7 @@ import { SuggestionInput } from "../components/SuggestionInput";
 import type { SelectedProperty } from "../shared";
 import { removeAt, replaceAt } from "../util";
 
-/** Edits the path(s), alias and presence of one property. */
+/** Edits the path(s), alias, presence and visibility of one property. */
 export function PropertyEditView({
     property,
     onPropertyChange,
@@ -137,6 +137,25 @@ export function PropertyEditView({
                         ]}
                     />
                 </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+                <p className="m-0 font-medium">Visibility</p>
+                <div>
+                    <SegmentedToggle
+                        ariaLabel="Visibility"
+                        size="default"
+                        value={property.hidden ? "hidden" : "shown"}
+                        onValueChange={(value) => onPropertyChange({ ...property, hidden: value === "hidden" })}
+                        options={[
+                            { value: "shown", label: "Shown" },
+                            { value: "hidden", label: "Hidden" },
+                        ]}
+                    />
+                </div>
+                <p className="m-0 text-muted-foreground">
+                    Hidden properties are left out of the results but can still be used in constraints.
+                </p>
             </div>
         </div>
     );

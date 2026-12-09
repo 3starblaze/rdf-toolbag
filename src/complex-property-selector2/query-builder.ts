@@ -191,6 +191,9 @@ function combineExpressions(
  * to. Incomplete properties and constraints that refer to them (or have an empty literal) are
  * left out.
  *
+ * Hidden properties are not projected: when there are any, the query selects the subject and the
+ * shown properties explicitly instead of `SELECT *`. `varInfos` only lists projected variables.
+ *
  * Constraints are combined into one FILTER: the top-level nodes with `&&`, groups with their
  * operator.
  */
@@ -238,12 +241,22 @@ export function formatQuery(selection: ComplexPropertySelection): {
         ...(filter === null ? [] : [`FILTER(${filter})`]),
     ];
 
+    const hiddenPropertyIds = new Set(
+        properties.filter(({ property }) => property.hidden).map(({ property }) => property.id),
+    );
+    const projectedVarInfos = varInfos.filter(
+        (it) => it.propertyId === null || !hiddenPropertyIds.has(it.propertyId),
+    );
+    const projection = hiddenPropertyIds.size === 0
+        ? "*"
+        : projectedVarInfos.map((it) => formatVariable(it.varName)).join(" ");
+
     const indentation = "  ";
     const lines = [
-        "SELECT * WHERE {",
+        `SELECT ${projection} WHERE {`,
         ...fragments.map((line) => `${indentation}${line}`),
         "}",
     ];
 
-    return { query: reorderOptional(lines.join("\n")), varInfos };
+    return { query: reorderOptional(lines.join("\n")), varInfos: projectedVarInfos };
 }

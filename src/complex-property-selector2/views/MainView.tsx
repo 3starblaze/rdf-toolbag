@@ -1,4 +1,4 @@
-import { Asterisk } from "lucide-react";
+import { Asterisk, EyeOff } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { AddIconButton, RowButton, SectionHeader } from "../components/primitives";
 import { useSelectorContext } from "../selector-context";
@@ -63,7 +63,7 @@ function PropertyRow({ property, onOpen }: { property: SelectedProperty, onOpen:
 
     return (
         <RowButton
-            title={full}
+            title={property.hidden ? `${full} (hidden)` : full}
             aria-label={`Edit property ${unset ? "(new)" : full}`}
             onClick={onOpen}
         >
@@ -82,6 +82,11 @@ function PropertyRow({ property, onOpen }: { property: SelectedProperty, onOpen:
             {property.mandatory && (
                 <span title="Mandatory" className="flex shrink-0 text-neutral-600 dark:text-neutral-400">
                     <Asterisk role="img" aria-label="Mandatory" className="size-4" />
+                </span>
+            )}
+            {property.hidden && (
+                <span title="Hidden from results" className="flex shrink-0 text-neutral-600 dark:text-neutral-400">
+                    <EyeOff role="img" aria-label="Hidden" className="size-4" />
                 </span>
             )}
         </RowButton>

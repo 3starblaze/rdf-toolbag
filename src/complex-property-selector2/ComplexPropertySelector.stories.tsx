@@ -59,7 +59,7 @@ const exampleSelection: ComplexPropertySelection = {
     properties: [
         { id: "p1", alternatives: [[ex("name")]], mandatory: true },
         { id: "p2", alternatives: [[ex("birthDate")], [ex("dateOfBirth")]], alias: "born", mandatory: false },
-        { id: "p3", alternatives: [[ex("email")]], mandatory: false },
+        { id: "p3", alternatives: [[ex("email")]], mandatory: false, hidden: true },
         { id: "p4", alternatives: [[ex("knows")]], mandatory: false },
         { id: "p5", alternatives: [[ex("knows"), ex("name")]], mandatory: false },
         { id: "p6", alternatives: [[ex("knows"), ex("worksAt")]], mandatory: false },
@@ -251,6 +251,46 @@ export const AlternativePaths: Story = {
         await step("Main view shows the number of extra alternatives", async () => {
             await user.click(canvas.getByRole("button", { name: "Selection" }));
             expect(canvas.getByText("+1")).toBeInTheDocument();
+        });
+    },
+};
+
+export const HideProperty: Story = {
+    args: {},
+    play: async ({ mount, userEvent, step }) => {
+        const user = userEvent.setup({});
+        const canvas = await mount(
+            <SelectionJsonProbe
+                defaultSelection={{
+                    properties: [{ id: "p1", alternatives: [["name"]], mandatory: false }],
+                    constraints: [],
+                }}
+            />
+        );
+
+        await step("Shown properties have no visibility icon", () => {
+            expect(canvas.queryByRole("img", { name: "Hidden" })).toBeNull();
+        });
+
+        await step("Hide the property", async () => {
+            await user.click(canvas.getByRole("button", { name: "Edit property name" }));
+            await user.click(canvas.getByRole("radio", { name: "Hidden" }));
+            expect(readSelectionJson(canvas).properties).toEqual([
+                { id: "p1", alternatives: [["name"]], mandatory: false, hidden: true },
+            ]);
+        });
+
+        await step("Main view marks the property as hidden", async () => {
+            await user.click(canvas.getByRole("button", { name: "Selection" }));
+            expect(canvas.getByRole("img", { name: "Hidden" })).toBeInTheDocument();
+        });
+
+        await step("Show it again", async () => {
+            await user.click(canvas.getByRole("button", { name: "Edit property name" }));
+            await user.click(canvas.getByRole("radio", { name: "Shown" }));
+            expect(readSelectionJson(canvas).properties[0].hidden).toBe(false);
+            await user.click(canvas.getByRole("button", { name: "Selection" }));
+            expect(canvas.queryByRole("img", { name: "Hidden" })).toBeNull();
         });
     },
 };

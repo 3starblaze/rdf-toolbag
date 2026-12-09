@@ -102,6 +102,58 @@ describe("formatQuery properties", () => {
         expect(compacted).toContain("OPTIONAL { ?this <http://p1> ?p1 }");
     });
 
+    test("without hidden properties everything is projected", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://p0"]), prop("p2", ["http://p1"], { hidden: false })],
+            constraints: [],
+        });
+
+        expect(compacted).toMatch(/^SELECT \* WHERE/);
+    });
+
+    test("hidden property is not projected but still bound", () => {
+        const { compacted, varInfos } = run({
+            properties: [
+                prop("p1", ["http://p0"], { hidden: true, mandatory: true }),
+                prop("p2", ["http://p1"]),
+            ],
+            constraints: [],
+        });
+
+        expect(varInfos).toIncludeSameMembers([
+            { varName: "this", propertyId: null, path: [] },
+            { varName: "p1", propertyId: "p2", path: ["http://p1"] },
+        ]);
+        expect(compacted).toMatch(/^SELECT \?this \?p1 WHERE/);
+        expect(compacted).toContain("?this <http://p0> ?p0");
+        expect(compacted).toContain("OPTIONAL { ?this <http://p1> ?p1 }");
+    });
+
+    test("hidden property can still be constrained", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://label"], { hidden: true })],
+            constraints: [{
+                subType: "langEquals",
+                id: "c1",
+                target: { kind: "property", propertyId: "p1" },
+                value: { kind: "literal", value: "en" },
+            }],
+        });
+
+        expect(compacted).toMatch(/^SELECT \?this WHERE/);
+        expect(compacted).toContain("?label");
+        expect(compacted).toContain("FILTER");
+    });
+
+    test("hidden incomplete property does not change the projection", () => {
+        const { compacted } = run({
+            properties: [prop("p1", [""], { hidden: true }), prop("p2", ["http://p1"])],
+            constraints: [],
+        });
+
+        expect(compacted).toMatch(/^SELECT \* WHERE/);
+    });
+
     test("alternatives are a union bound to the alias variable", () => {
         const { compacted, varInfos } = run({
             properties: [
