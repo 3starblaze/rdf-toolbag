@@ -1,18 +1,9 @@
 import { expect, test, describe } from "vitest";
-import { formatQuery, sparqlVarRe, type VarInfo } from "./query-builder";
-import type { ComplexPropertySelection } from "./shared";
 import { Parser } from "@traqula/parser-sparql-1-1";
-import { AstTransformer } from '@traqula/rules-sparql-1-1';
-
-function expectExpectedVarsToBeInQuery(
-    expectedVarInfos: VarInfo[],
-    query: string,
-) {
-    const expectedVars = expectedVarInfos.map((item) => item.varName);
-    // NOTE: find vars and strip leading "?"
-    const foundVars = [...new Set(query.match(sparqlVarRe)?.map((s) => s.slice(1)))];
-    expect(foundVars).toIncludeAllMembers(expectedVars);
-}
+import { AstTransformer } from "@traqula/rules-sparql-1-1";
+import { formatQuery, sparqlVarRe, type VarInfo } from "./query-builder";
+import type { ComplexPropertySelection, ConstraintGroup, ConstraintNode, SelectedProperty } from "./shared";
+import type { Constraint } from "./constraints";
 
 /**
  * Assert that bgp (basic graph patterns) appear before optional patterns.
@@ -20,55 +11,37 @@ function expectExpectedVarsToBeInQuery(
  * This has to be checked because some endpoints throw 500 when bgp are after optional.
  */
 function expectCorrectOptionalPosition(query: string) {
-    const parser = new Parser();
-    const ast = parser.parse(query);
-    const transformer = new AstTransformer();
-
+    const ast = new Parser().parse(query);
     let visitCount = 0;
 
-    transformer.visitNodeSpecific(ast, {}, {
+    new AstTransformer().visitNodeSpecific(ast, {}, {
         pattern: {
             group: {
                 visitor: ({ patterns }) => {
                     visitCount++;
-                    const bgps = patterns
+                    const indicesOf = (subType: string) => patterns
                         .map((it, i) => [it, i] as const)
-                        .filter(([it]) => it.subType === "bgp");
-                    const optionals = patterns
-                        .map((it, i) => [it, i] as const)
-                        .filter(([it]) => it.subType === "optional");
-
-                    // NOTE: if bgps or optionals are missing the order is guaranteed to be correct
+                        .filter(([it]) => it.subType === subType)
+                        .map(([, i]) => i);
+                    const bgps = indicesOf("bgp");
+                    const optionals = indicesOf("optional");
                     if (bgps.length === 0 || optionals.length === 0) return;
-
-                    const maxBgpIndex = Math.max(...bgps.map(([_, i]) => i));
-                    const minOptionalIndex = Math.min(...optionals.map(([_, i]) => i));
-
-                    expect(maxBgpIndex).toBeLessThan(minOptionalIndex);
+                    expect(Math.max(...bgps)).toBeLessThan(Math.min(...optionals));
                 },
             },
         },
     });
 
-    // NOTE: Sanity check, SELECT queries should always be visited at least once
     expect(visitCount).toBeGreaterThan(0);
 }
 
-function expectNoDuplicateVarInfo(varInfos: VarInfo[]) {
-    expect(varInfos.length).toEqual((new Set(varInfos.map((item) => item.varName))).size);
-}
-
-function makeCommonAssertions({
-   expectedVarInfos,
-    query,
-    varInfos
-}: {
-    varInfos: VarInfo[],
-    expectedVarInfos: VarInfo[],
-    query: string,
-}) {
-    expectExpectedVarsToBeInQuery(expectedVarInfos, query);
-    expectNoDuplicateVarInfo(varInfos);
+function makeCommonAssertions(query: string, varInfos: VarInfo[]) {
+    const foundVars = new Set(query.match(sparqlVarRe)?.map((s) => s.slice(1)));
+    for (const { varName } of varInfos) {
+        // NOTE: the subject only appears when something refers to it
+        if (varName !== "this" || varInfos.length > 1) expect(foundVars).toContain(varName);
+    }
+    expect(new Set(varInfos.map((it) => it.varName)).size).toEqual(varInfos.length);
     expectCorrectOptionalPosition(query);
 }
 
@@ -77,455 +50,378 @@ function compact(query: string): string {
     return query.replace(/\s+/g, " ").replace(/ \.(?= |$)/g, "");
 }
 
-describe("formatQuery", () => {
-    test("basic test", () => {
-        const sampleSelection = {
-            rdfType: { names: ["http://Person"] },
-            dataProps: [{ names: ["http://p0"], mandatory: false }, { names: ["http://p1"], mandatory: false }],
-            objectProps: [
-                {
-                    names: ["http://relation"], mandatory: false,
-                    selection: {
-                        rdfType: { names: ["http://Item"] },
-                        dataProps: [{ names: ["http://p0"], mandatory: false }],
-                        objectProps: [
-                            {
-                                names: ["http://anotherRelation"], mandatory: false,
-                                selection: {
-                                    rdfType: { names: ["http://anotherRelatedType"] },
-                                    dataProps: [
-                                        { names: ["http://lastDataPropISwear"], mandatory: false }
-                                    ],
-                                    objectProps: [],
-                                },
-                            }
-                        ],
-                    },
-                },
-            ],
-        } satisfies ComplexPropertySelection;
+function prop(id: string, steps: string[] | string[][], extra: Partial<SelectedProperty> = {}): SelectedProperty {
+    const alternatives = Array.isArray(steps[0]) ? steps as string[][] : [steps as string[]];
+    return { id, alternatives, mandatory: false, ...extra };
+}
 
-        const expectedVarInfos = [
-            { varName: "this", path: [] },
-            { varName: "p0", path: ["http://p0"] },
-            { varName: "p1", path: ["http://p1"] },
-            { varName: "relation", path: ["http://relation"] },
-            { varName: "relation__p0", path: ["http://relation", "http://p0"] },
-            {
-                varName: "relation__anotherRelation",
-                path: ["http://relation", "http://anotherRelation"],
-            },
-            {
-                varName: "relation__anotherRelation__lastDataPropISwear",
-                path: ["http://relation", "http://anotherRelation", "http://lastDataPropISwear"],
-            },
-        ];
+function run(selection: ComplexPropertySelection) {
+    const result = formatQuery(selection);
+    makeCommonAssertions(result.query, result.varInfos);
+    return { ...result, compacted: compact(result.query) };
+}
 
-        const { query, varInfos } = formatQuery(sampleSelection);
+function varOf(varInfos: VarInfo[], propertyId: string): string {
+    return varInfos.find((it) => it.propertyId === propertyId)!.varName;
+}
 
-        // NOTE: asserting one constraint that should appear
-        expect(query).toMatch(`?this <${sampleSelection.dataProps[0]?.names[0]}> ?p0`);
+describe("formatQuery properties", () => {
+    test("each property binds its own variable", () => {
+        const { compacted, varInfos } = run({
+            properties: [prop("p1", ["http://p0"]), prop("p2", ["http://p1"])],
+            constraints: [],
+        });
 
-        makeCommonAssertions({ query, expectedVarInfos, varInfos });
+        expect(varInfos).toIncludeSameMembers([
+            { varName: "this", propertyId: null, path: [] },
+            { varName: "p0", propertyId: "p1", path: ["http://p0"] },
+            { varName: "p1", propertyId: "p2", path: ["http://p1"] },
+        ]);
+        expect(compacted).toContain("OPTIONAL { ?this <http://p0> ?p0 }");
+        expect(compacted).toContain("OPTIONAL { ?this <http://p1> ?p1 }");
     });
-    test("more realistic test", () => {
-        const sampleSelection = {
-            rdfType: { names: ["http://data.nobelprize.org/terms/Laureate"] },
-            "dataProps": [
-                {
-                    names: ["http://xmlns.com/foaf/0.1/name"], mandatory: false
-                },
-                {
-                    names: ["http://www.w3.org/2000/01/rdf-schema#label"], mandatory: false
-                },
-                {
-                    names: ["http://dbpedia.org/property/dateOfBirth"], mandatory: false
-                },
-                {
-                    names: ["http://xmlns.com/foaf/0.1/birthday"], mandatory: false
-                },
-                {
-                    names: ["http://xmlns.com/foaf/0.1/givenName"], mandatory: false
-                }
-            ],
-            "objectProps": [
-                {
-                    names: ["http://dbpedia.org/ontology/birthPlace"], mandatory: false,
-                    "selection": {
-                        rdfType: { names: [""] },
-                        "dataProps": [],
-                        "objectProps": []
-                    }
-                },
-                {
-                    names: ["http://www.w3.org/1999/02/22-rdf-syntax-ns#type"], mandatory: false,
-                    "selection": {
-                        rdfType: { names: [""] },
-                        "dataProps": [],
-                        "objectProps": []
-                    }
-                },
-                {
-                    names: ["http://dbpedia.org/ontology/deathPlace"], mandatory: false,
-                    "selection": {
-                        rdfType: { names: [""] },
-                        "dataProps": [],
-                        "objectProps": []
-                    }
-                }
-            ]
-        } satisfies ComplexPropertySelection;
 
-        const expectedVarInfos: VarInfo[] = [
-            { varName: "this", path: [] },
-            { varName: "name", path: ["http://xmlns.com/foaf/0.1/name"] },
-            { varName: "label", path: ["http://www.w3.org/2000/01/rdf-schema#label"] },
-            { varName: "dateOfBirth", path: ["http://dbpedia.org/property/dateOfBirth"] },
-            { varName: "birthday", path: ["http://xmlns.com/foaf/0.1/birthday"] },
-            { varName: "givenName", path: ["http://xmlns.com/foaf/0.1/givenName"] },
-            { varName: "birthPlace", path: ["http://dbpedia.org/ontology/birthPlace"] },
-            { varName: "type", path: ["http://www.w3.org/1999/02/22-rdf-syntax-ns#type"] },
-            { varName: "deathPlace", path: ["http://dbpedia.org/ontology/deathPlace"] },
-        ];
+    test("multi-step path is a property path bound to one variable", () => {
+        const { compacted, varInfos } = run({
+            properties: [prop("p1", ["http://relation", "http://name"])],
+            constraints: [],
+        });
 
-        const { query, varInfos } = formatQuery(sampleSelection);
-
-        // NOTE: asserting some constraints that should appear
-        expect(query).toMatch(`?this <http://dbpedia.org/property/dateOfBirth> ?dateOfBirth`);
-        expect(query).toMatch(`?this <http://dbpedia.org/ontology/birthPlace> ?birthPlace`);
-
-        expect(varInfos).toIncludeAllMembers(expectedVarInfos);
-
-        makeCommonAssertions({ query, expectedVarInfos, varInfos });
+        expect(varOf(varInfos, "p1")).toEqual("relation__name");
+        expect(compacted).toContain("?this (<http://relation>/<http://name>) ?relation__name");
     });
-    test("potential varName collisions", () => {
-        const sampleSelection = {
-            rdfType: { names: ["http://ldf.fi/schema/yoma/ReferencedPerson"] },
-            "dataProps": [
-                {
-                    names: ["http://www.w3.org/2004/02/skos/core#prefLabel"], mandatory: false
-                },
-                {
-                    names: ["http://www.w3.org/2008/05/skos-xl#prefLabel"], mandatory: false
-                },
-            ],
-            "objectProps": []
-        } satisfies ComplexPropertySelection;
 
-        const expectedVarInfos: VarInfo[] = [
-            { varName: "this", path: [] },
-            { varName: "core_prefLabel", path: ["http://www.w3.org/2004/02/skos/core#prefLabel"] },
-            { varName: "skos_xl_prefLabel", path: ["http://www.w3.org/2008/05/skos-xl#prefLabel"] },
-        ];
+    test("mandatory property is not wrapped in OPTIONAL", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://p0"], { mandatory: true }), prop("p2", ["http://p1"])],
+            constraints: [],
+        });
 
-        const { query, varInfos } = formatQuery(sampleSelection);
-
-        makeCommonAssertions({ query, expectedVarInfos, varInfos });
+        expect(compacted).toContain("?this <http://p0> ?p0");
+        expect(compacted).not.toContain("OPTIONAL { ?this <http://p0> ?p0 }");
+        expect(compacted).toContain("OPTIONAL { ?this <http://p1> ?p1 }");
     });
-    test("prefixed var is handled correctly", () => {
-        const sampleSelection = {
-            rdfType: { names: ["http://ldf.fi/schema/yoma/ReferencedPerson"] },
-            "dataProps": [
-                {
-                    names: ["http://www.w3.org/2004/02/skos/core#prefLabel"], mandatory: false
-                },
-                {
-                    names: ["http://www.w3.org/2008/05/skos-xl#prefLabel"], mandatory: false
-                },
-                {
-                    names: ["http://www.w3.org/2004/02/skos/core#prefLabel123"], mandatory: false
-                },
+
+    test("without hidden properties everything is projected", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://p0"]), prop("p2", ["http://p1"], { hidden: false })],
+            constraints: [],
+        });
+
+        expect(compacted).toMatch(/^SELECT \* WHERE/);
+    });
+
+    test("hidden property is not projected but still bound", () => {
+        const { compacted, varInfos } = run({
+            properties: [
+                prop("p1", ["http://p0"], { hidden: true, mandatory: true }),
+                prop("p2", ["http://p1"]),
             ],
-            "objectProps": [],
-        } satisfies ComplexPropertySelection;
+            constraints: [],
+        });
 
-        const { query, varInfos } = formatQuery(sampleSelection);
+        expect(varInfos).toIncludeSameMembers([
+            { varName: "this", propertyId: null, path: [] },
+            { varName: "p1", propertyId: "p2", path: ["http://p1"] },
+        ]);
+        expect(compacted).toMatch(/^SELECT \?this \?p1 WHERE/);
+        expect(compacted).toContain("?this <http://p0> ?p0");
+        expect(compacted).toContain("OPTIONAL { ?this <http://p1> ?p1 }");
+    });
 
-        const expectedVarInfos: VarInfo[] = [
-            { varName: "this", path: [] },
-            { varName: "core_prefLabel", path: ["http://www.w3.org/2004/02/skos/core#prefLabel"] },
-            { varName: "skos_xl_prefLabel", path: ["http://www.w3.org/2008/05/skos-xl#prefLabel"] },
-            { varName: "prefLabel123", path: ["http://www.w3.org/2004/02/skos/core#prefLabel123"] },
-        ];
+    test("hidden property can still be constrained", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://label"], { hidden: true })],
+            constraints: [{
+                subType: "langEquals",
+                id: "c1",
+                target: { kind: "property", propertyId: "p1" },
+                value: { kind: "literal", value: "en" },
+            }],
+        });
 
-        makeCommonAssertions({ query, expectedVarInfos, varInfos });
+        expect(compacted).toMatch(/^SELECT \?this WHERE/);
+        expect(compacted).toContain("?label");
+        expect(compacted).toContain("FILTER");
+    });
+
+    test("hidden incomplete property does not change the projection", () => {
+        const { compacted } = run({
+            properties: [prop("p1", [""], { hidden: true }), prop("p2", ["http://p1"])],
+            constraints: [],
+        });
+
+        expect(compacted).toMatch(/^SELECT \* WHERE/);
+    });
+
+    test("alternatives are a union bound to the alias variable", () => {
+        const { compacted, varInfos } = run({
+            properties: [
+                prop("p1", [["http://a"], ["http://b", "http://c"]], { alias: "label", mandatory: true }),
+            ],
+            constraints: [],
+        });
+
+        expect(varOf(varInfos, "p1")).toEqual("label");
+        expect(compacted).toContain("{ ?this <http://a> ?label } UNION { ?this (<http://b>/<http://c>) ?label }");
+    });
+
+    test("union without alias is named by the first alternative", () => {
+        const { varInfos } = run({
+            properties: [prop("p1", [["http://a"], ["http://b"]])],
+            constraints: [],
+        });
+
+        expect(varOf(varInfos, "p1")).toEqual("a");
+    });
+
+    test("incomplete paths are ignored", () => {
+        const { compacted, varInfos } = run({
+            properties: [
+                prop("p1", [""]),
+                prop("p2", [["http://a", ""], ["http://b"]]),
+            ],
+            constraints: [],
+        });
+
+        expect(varInfos.map((it) => it.propertyId)).toIncludeSameMembers([null, "p2"]);
+        expect(compacted).toContain("OPTIONAL { ?this <http://b> ?b }");
+        expect(compacted).not.toContain("http://a");
+    });
+
+    test("colliding names use more URI segments", () => {
+        const { varInfos } = run({
+            properties: [
+                prop("p1", ["http://www.w3.org/2004/02/skos/core#prefLabel"]),
+                prop("p2", ["http://www.w3.org/2008/05/skos-xl#prefLabel"]),
+                prop("p3", ["http://www.w3.org/2004/02/skos/core#prefLabel123"]),
+            ],
+            constraints: [],
+        });
+
+        expect(varOf(varInfos, "p1")).toEqual("core_prefLabel");
+        expect(varOf(varInfos, "p2")).toEqual("skos_xl_prefLabel");
+        expect(varOf(varInfos, "p3")).toEqual("prefLabel123");
+    });
+
+    test("equal paths get distinct variables", () => {
+        const { varInfos } = run({
+            properties: [prop("p1", ["http://p0"]), prop("p2", ["http://p0"]), prop("p3", ["http://p01"])],
+            constraints: [],
+        });
+
+        expect(new Set(varInfos.map((it) => it.varName)).size).toEqual(4);
+    });
+
+    test("property named like the subject does not take its variable", () => {
+        const { varInfos } = run({
+            properties: [prop("p1", ["http://example/this"])],
+            constraints: [],
+        });
+
+        expect(varOf(varInfos, "p1")).not.toEqual("this");
+    });
+
+    test("IRIs are escaped", () => {
+        const { query } = run({
+            properties: [prop("p1", ["http://example/a b>c"])],
+            constraints: [],
+        });
+
+        expect(query).toContain("<http://example/a%20b%3Ec>");
     });
 });
 
-describe("formatQuery unions", () => {
-    test("union of data props is bound to the alias variable", () => {
-        const sampleSelection = {
-            rdfType: { names: [""] },
-            dataProps: [
-                {
-                    names: ["http://schema.org/name", "http://xmlns.com/foaf/0.1/name"], mandatory: false,
-                    alias: "personName",
-                },
-            ],
-            objectProps: [],
-        } satisfies ComplexPropertySelection;
+describe("formatQuery constraints", () => {
+    const equals = (target: Constraint["target"], value: Constraint["value"]): Constraint =>
+        ({ subType: "equals", id: "c1", target, value });
+    const langEquals = (target: Constraint["target"], value: Constraint["value"]): Constraint =>
+        ({ subType: "langEquals", id: "c2", target, value });
+    const langMatches = (target: Constraint["target"], value: Constraint["value"]): Constraint =>
+        ({ subType: "langMatches", id: "c3", target, value });
 
-        const expectedVarInfos: VarInfo[] = [
-            { varName: "this", path: [] },
-            { varName: "personName", path: ["personName"] },
-        ];
-
-        const { query, varInfos } = formatQuery(sampleSelection);
-
-        expect(compact(query)).toMatch(
-            "OPTIONAL { { ?this <http://schema.org/name> ?personName } UNION { ?this <http://xmlns.com/foaf/0.1/name> ?personName } }"
-        );
-
-        makeCommonAssertions({ query, expectedVarInfos, varInfos });
-    });
-    test("union of data props without alias falls back to the first name", () => {
-        const sampleSelection = {
-            rdfType: { names: [""] },
-            dataProps: [
-                {
-                    names: ["http://schema.org/name", "http://xmlns.com/foaf/0.1/name"], mandatory: false,
-                },
-            ],
-            objectProps: [],
-        } satisfies ComplexPropertySelection;
-
-        const expectedVarInfos: VarInfo[] = [
-            { varName: "this", path: [] },
-            { varName: "name", path: ["http://schema.org/name"] },
-        ];
-
-        const { query, varInfos } = formatQuery(sampleSelection);
-
-        expect(compact(query)).toMatch(
-            "OPTIONAL { { ?this <http://schema.org/name> ?name } UNION { ?this <http://xmlns.com/foaf/0.1/name> ?name } }"
-        );
-
-        makeCommonAssertions({ query, expectedVarInfos, varInfos });
-    });
-    test("union alias collision is prefixed like other variables", () => {
-        const sampleSelection = {
-            rdfType: { names: [""] },
-            dataProps: [
-                { names: ["http://a/label"], mandatory: false },
-                {
-                    names: ["http://b/label", "http://c/label"], mandatory: false,
-                    alias: "label",
-                },
-            ],
-            objectProps: [],
-        } satisfies ComplexPropertySelection;
-
-        const { query, varInfos } = formatQuery(sampleSelection);
-
-        const expectedVarInfos: VarInfo[] = [
-            { varName: "this", path: [] },
-            { varName: "a_label", path: ["http://a/label"] },
-            { varName: "label", path: ["label"] },
-        ];
-
-        makeCommonAssertions({ query, expectedVarInfos, varInfos });
-    });
-    test("union of types", () => {
-        const sampleSelection = {
-            rdfType: { names: ["http://Person", "http://Organization"] },
-            dataProps: [],
-            objectProps: [],
-        } satisfies ComplexPropertySelection;
-
-        const { query, varInfos } = formatQuery(sampleSelection);
-
-        expect(compact(query)).toMatch("{ ?this <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://Person> } UNION { ?this <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://Organization> }");
-
-        makeCommonAssertions({
-            query,
-            expectedVarInfos: [{ varName: "this", path: [] }],
-            varInfos,
+    test("equals compares rdf:type property with an IRI", () => {
+        const rdfType = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+        const { compacted } = run({
+            properties: [prop("p1", [rdfType])],
+            constraints: [equals({ kind: "property", propertyId: "p1" }, { kind: "literal", value: "http://Person" })],
         });
+
+        expect(compacted).toContain(`OPTIONAL { ?this <${rdfType}> ?type }`);
+        expect(compacted).toContain("FILTER ( ( BOUND( ?type ) && ( ?type = <http://Person> ) ) )");
+        expect(compacted).not.toContain("EXISTS");
     });
-    test("empty values are ignored", () => {
-        const sampleSelection = {
-            rdfType: { names: ["", "http://Person"] },
-            dataProps: [{ names: ["", "http://p0"], mandatory: false }],
-            objectProps: [],
-        } satisfies ComplexPropertySelection;
 
-        const { query, varInfos } = formatQuery(sampleSelection);
-
-        expect(compact(query)).not.toMatch("UNION");
-        expect(compact(query)).toMatch("?this <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://Person>");
-        expect(compact(query)).toMatch("OPTIONAL { ?this <http://p0> ?p0 }");
-
-        makeCommonAssertions({
-            query,
-            expectedVarInfos: [
-                { varName: "this", path: [] },
-                { varName: "p0", path: ["http://p0"] },
-            ],
-            varInfos,
+    test("equals with a non-IRI literal compares with a string literal", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://name"])],
+            constraints: [equals({ kind: "property", propertyId: "p1" }, { kind: "literal", value: "Alice" })],
         });
+
+        expect(compacted).toContain('?name = "Alice"');
     });
-    test("union object prop with alias is used as the nested subject", () => {
-        const sampleSelection = {
-            rdfType: { names: [""] },
-            dataProps: [],
-            objectProps: [
-                {
-                    names: ["http://knows", "http://friend"], mandatory: false,
-                    alias: "contact",
-                    selection: {
-                        rdfType: { names: ["http://Person"] },
-                        dataProps: [{ names: ["http://name"], mandatory: false }],
-                        objectProps: [],
-                    },
-                },
+
+    test("equals with subject and IRI literal", () => {
+        const { compacted } = run({
+            properties: [],
+            constraints: [equals({ kind: "subject" }, { kind: "literal", value: "urn:example:a" })],
+        });
+
+        expect(compacted).toContain("FILTER ( ( ?this = <urn:example:a> ) )");
+        expect(compacted).not.toContain("BOUND");
+    });
+
+    test("equals with properties as both arguments guards both", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://friend"]), prop("p2", ["http://friendOf"])],
+            constraints: [
+                equals({ kind: "property", propertyId: "p1" }, { kind: "property", propertyId: "p2" }),
             ],
-        } satisfies ComplexPropertySelection;
+        });
 
-        const expectedVarInfos: VarInfo[] = [
-            { varName: "this", path: [] },
-            { varName: "contact", path: ["contact"] },
-            { varName: "contact__name", path: ["contact", "http://name"] },
-        ];
+        expect(compacted).toContain("BOUND( ?friend )");
+        expect(compacted).toContain("BOUND( ?friendOf )");
+        expect(compacted).toContain("?friend = ?friendOf");
+    });
 
-        const { query, varInfos } = formatQuery(sampleSelection);
+    test("negated equals keeps items without the property", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://type"])],
+            constraints: [{ ...equals({ kind: "property", propertyId: "p1" }, { kind: "literal", value: "http://T" }), negated: true }],
+        });
 
-        expect(compact(query)).toMatch(
-            "OPTIONAL { { ?this <http://knows> ?contact } UNION { ?this <http://friend> ?contact } }"
-        );
-        expect(compact(query)).toMatch("?contact <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://Person>");
-        expect(compact(query)).toMatch("OPTIONAL { ?contact <http://name> ?contact__name }");
+        // NOTE: Without the BOUND guard the comparison would be an error, which ! keeps as an error
+        expect(compacted).toContain("! ( BOUND( ?type ) && ( ?type = <http://T> ) )");
+    });
 
-        makeCommonAssertions({ query, expectedVarInfos, varInfos });
+    test("langEquals with property and literal", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://label"])],
+            constraints: [langEquals({ kind: "property", propertyId: "p1" }, { kind: "literal", value: "en" })],
+        });
+
+        expect(compacted).toContain('FILTER ( ( LANG( ?label ) = "en" ) )');
+    });
+
+    test("langMatches with property and literal", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://label"])],
+            constraints: [langMatches({ kind: "property", propertyId: "p1" }, { kind: "literal", value: "en" })],
+        });
+
+        expect(compacted).toContain('FILTER ( LANGMATCHES( LANG( ?label ) , "en" ) )');
+    });
+
+    test("langEquals literal is escaped", () => {
+        const { query } = run({
+            properties: [prop("p1", ["http://label"])],
+            constraints: [langEquals({ kind: "property", propertyId: "p1" }, { kind: "literal", value: 'e"n' })],
+        });
+
+        expect(query).toContain('"e\\"n"');
+    });
+
+    test("incomplete constraints are left out", () => {
+        const { compacted } = run({
+            properties: [prop("p1", [""])],
+            constraints: [
+                equals({ kind: "subject" }, { kind: "literal", value: "" }),
+                langEquals({ kind: "property", propertyId: "p1" }, { kind: "literal", value: "en" }),
+                equals({ kind: "property", propertyId: "removed" }, { kind: "literal", value: "http://T" }),
+            ],
+        });
+
+        expect(compacted).toEqual("SELECT * WHERE { }");
     });
 });
 
-describe("formatQuery mandatory props", () => {
-    test("props are optional by default", () => {
-        const sampleSelection = {
-            rdfType: { names: [""] },
-            dataProps: [{ names: ["http://p0"], mandatory: false }],
-            objectProps: [],
-        } satisfies ComplexPropertySelection;
+describe("formatQuery constraint tree", () => {
+    const label = { kind: "property", propertyId: "p1" } as const;
+    const lit = (value: string) => ({ kind: "literal", value }) as const;
+    const lang = (id: string, value: string, negated = false): Constraint =>
+        ({ subType: "langEquals", id, negated, target: label, value: lit(value) });
+    const group = (
+        id: string,
+        operator: ConstraintGroup["operator"],
+        children: ConstraintNode[],
+        negated = false,
+    ): ConstraintGroup => ({ subType: "group", id, operator, negated, children });
+    const properties = [prop("p1", ["http://label"])];
 
-        const { query, varInfos } = formatQuery(sampleSelection);
+    const filterCount = (query: string) => query.match(/FILTER/g)?.length ?? 0;
 
-        expect(compact(query)).toMatch("OPTIONAL { ?this <http://p0> ?p0 }");
-
-        makeCommonAssertions({
-            query,
-            expectedVarInfos: [
-                { varName: "this", path: [] },
-                { varName: "p0", path: ["http://p0"] },
+    test("top-level constraints are combined with && into one FILTER", () => {
+        const { query, compacted } = run({
+            properties,
+            constraints: [
+                lang("c1", "en"),
+                { subType: "equals", id: "c2", target: { kind: "subject" }, value: lit("http://T") },
             ],
-            varInfos,
         });
+
+        expect(filterCount(query)).toEqual(1);
+        expect(compacted).toMatch(/LANG\( \?label \) = "en" \) && \( \?this = <http:\/\/T> \)/);
     });
-    test("mandatory data prop is not wrapped in OPTIONAL", () => {
-        const sampleSelection = {
-            rdfType: { names: [""] },
-            dataProps: [{ names: ["http://p0"], mandatory: true }],
-            objectProps: [],
-        } satisfies ComplexPropertySelection;
 
-        const { query, varInfos } = formatQuery(sampleSelection);
+    test("OR group is combined with ||", () => {
+        const { query, compacted } = run({
+            properties,
+            constraints: [group("g1", "or", [lang("c1", "en"), lang("c2", "lv")])],
+        });
 
-        expect(compact(query)).toMatch("?this <http://p0> ?p0");
-        expect(compact(query)).not.toMatch("OPTIONAL");
+        expect(filterCount(query)).toEqual(1);
+        expect(compacted).toContain('( LANG( ?label ) = "en" ) || ( LANG( ?label ) = "lv" )');
+    });
 
-        makeCommonAssertions({
-            query,
-            expectedVarInfos: [
-                { varName: "this", path: [] },
-                { varName: "p0", path: ["http://p0"] },
+    test("negated constraint is wrapped in !", () => {
+        const { compacted } = run({ properties, constraints: [lang("c1", "en", true)] });
+
+        expect(compacted).toContain('! ( LANG( ?label ) = "en" )');
+    });
+
+    test("negated group negates the whole group", () => {
+        const { compacted } = run({
+            properties,
+            constraints: [group("g1", "and", [lang("c1", "en"), lang("c2", "lv")], true)],
+        });
+
+        expect(compacted).toMatch(/! \( \( LANG\( \?label \) = "en" \) && \( LANG\( \?label \) = "lv" \) \)/);
+    });
+
+    test("nested groups keep their structure", () => {
+        const { compacted } = run({
+            properties,
+            constraints: [
+                group("g1", "or", [
+                    lang("c1", "en"),
+                    group("g2", "and", [lang("c2", "lv"), lang("c3", "de", true)]),
+                ]),
             ],
-            varInfos,
         });
-    });
-    test("mandatory union data prop is not wrapped in OPTIONAL", () => {
-        const sampleSelection = {
-            rdfType: { names: [""] },
-            dataProps: [{
-                names: ["http://schema.org/name", "http://xmlns.com/foaf/0.1/name"],
-                alias: "personName",
-                mandatory: true,
-            }],
-            objectProps: [],
-        } satisfies ComplexPropertySelection;
 
-        const { query, varInfos } = formatQuery(sampleSelection);
-
-        expect(compact(query)).toMatch(
-            "{ ?this <http://schema.org/name> ?personName } UNION { ?this <http://xmlns.com/foaf/0.1/name> ?personName }"
+        expect(compacted).toMatch(
+            /\( LANG\( \?label \) = "en" \) \|\| \( \( LANG\( \?label \) = "lv" \) && ! \( LANG\( \?label \) = "de" \) \)/,
         );
-        expect(compact(query)).not.toMatch("OPTIONAL");
-
-        makeCommonAssertions({
-            query,
-            expectedVarInfos: [
-                { varName: "this", path: [] },
-                { varName: "personName", path: ["personName"] },
-            ],
-            varInfos,
-        });
     });
-    test("mandatory object prop with mandatory child is not wrapped in OPTIONAL", () => {
-        const sampleSelection = {
-            rdfType: { names: [""] },
-            dataProps: [],
-            objectProps: [{
-                names: ["http://knows"],
-                mandatory: true,
-                selection: {
-                    rdfType: { names: [""] },
-                    dataProps: [{ names: ["http://name"], mandatory: true }],
-                    objectProps: [],
-                },
-            }],
-        } satisfies ComplexPropertySelection;
 
-        const { query, varInfos } = formatQuery(sampleSelection);
-
-        expect(compact(query)).toMatch("?this <http://knows> ?knows");
-        expect(compact(query)).toMatch("?knows <http://name> ?knows__name");
-        expect(compact(query)).not.toMatch("OPTIONAL");
-
-        makeCommonAssertions({
-            query,
-            expectedVarInfos: [
-                { varName: "this", path: [] },
-                { varName: "knows", path: ["http://knows"] },
-                { varName: "knows__name", path: ["http://knows", "http://name"] },
-            ],
-            varInfos,
+    test("group with one complete constraint is that constraint", () => {
+        const { compacted } = run({
+            properties,
+            constraints: [group("g1", "or", [lang("c1", "en"), lang("c2", "")])],
         });
+
+        expect(compacted).toContain('FILTER ( ( LANG( ?label ) = "en" ) )');
     });
-    test("mandatory child of optional object prop stays optional", () => {
-        const sampleSelection = {
-            rdfType: { names: [""] },
-            dataProps: [],
-            objectProps: [{
-                names: ["http://knows"], mandatory: false,
-                selection: {
-                    rdfType: { names: [""] },
-                    dataProps: [{ names: ["http://name"], mandatory: true }],
-                    objectProps: [],
-                },
-            }],
-        } satisfies ComplexPropertySelection;
 
-        const { query, varInfos } = formatQuery(sampleSelection);
-
-        expect(compact(query)).toMatch("OPTIONAL { ?this <http://knows> ?knows }");
-        expect(compact(query)).toMatch("OPTIONAL { ?knows <http://name> ?knows__name }");
-
-        makeCommonAssertions({
-            query,
-            expectedVarInfos: [
-                { varName: "this", path: [] },
-                { varName: "knows", path: ["http://knows"] },
-                { varName: "knows__name", path: ["http://knows", "http://name"] },
+    test("empty groups and groups of incomplete constraints are left out", () => {
+        const { compacted } = run({
+            properties,
+            constraints: [
+                group("g1", "and", [], true),
+                group("g2", "or", [lang("c1", ""), group("g3", "and", [])]),
             ],
-            varInfos,
         });
+
+        expect(compacted).not.toContain("FILTER");
     });
 });

@@ -2,15 +2,31 @@ export {
     default as ComplexPropertySelector,
     type ComplexPropertySelectorProps,
 } from "./ComplexPropertySelector";
-export {
-    makeDefaultSelection,
-    type ComplexPropertySelection,
-    type ObjectPropSelection,
-    type PropertySelection,
-    type SuggestionAncestor,
-    type SuggestionsFetcher,
-    type SuggestionsFetcherContext,
-    type SuggestionTarget,
-    type TypeSelection,
+export type {
+    ComplexPropertySelection,
+    ConstraintArg,
+    ConstraintGroup,
+    ConstraintNode,
+    GroupOperator,
+    LiteralArg,
+    PropertyArg,
+    SelectedProperty,
+    SelectorLocation,
+    SubjectArg,
+    Suggestion,
+    SuggestionsFetcher,
+    SuggestionsFetcherContext,
+    SuggestionTarget,
 } from "./shared";
-export { formatQuery } from "./query-builder";
+export {
+    constraintDefinitions,
+    constraintSubTypes,
+    type Constraint,
+    type ConstraintDefinition,
+    type ConstraintSubType,
+    type EqualsConstraint,
+    type LangEqualsConstraint,
+    type LangMatchesConstraint,
+} from "./constraints";
+export { makeDefaultSelection } from "./util";
+export { constraintExpression, formatQuery, type VarInfo } from "./query-builder";

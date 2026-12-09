@@ -27,7 +27,7 @@ export function SuggestionInput({
     // `keepPreviousData` the query would briefly have no data, and the combobox would fall back to
     // showing raw values (URIs) until suggestions arrive again.
     const queryResult = useQuery({
-        queryKey: ["ComplexPropertySelector2", context],
+        queryKey: ["ComplexPropertySelector", context],
         queryFn: suggestionsFetcher ? (() => suggestionsFetcher(context)) : skipToken,
         placeholderData: keepPreviousData,
     });
