@@ -28,17 +28,21 @@ const syncedRender: Story["render"] = () => {
 };
 
 const ex = (name: string) => `http://example.org/${name}`;
+const rdfType = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 const exampleSuggestions: SuggestionsFetcher = async ({ target }) => {
     const iri = (name: string) => ({ value: ex(name), label: `ex:${name}` });
     if (target.kind === "propertyStep") {
-        return ["name", "birthDate", "dateOfBirth", "email", "phone", "knows", "worksAt", "livesIn", "memberOf"].map(iri);
+        return [
+            { value: rdfType, label: "rdf:type" },
+            ...["name", "birthDate", "dateOfBirth", "email", "phone", "knows", "worksAt", "livesIn", "memberOf"].map(iri),
+        ];
     }
     if (target.arg === "target") {
         return ["name", "knows", "worksAt"].map(iri);
     }
     switch (target.subType) {
-        case "rdfType":
+        case "equals":
             return ["Person", "Organization", "City"].map(iri);
         case "langEquals":
         case "langMatches":
@@ -46,9 +50,10 @@ const exampleSuggestions: SuggestionsFetcher = async ({ target }) => {
     }
 };
 
-const exampleLabelOf = (value: string) => value.startsWith(ex(""))
-    ? `ex:${value.slice(ex("").length)}`
-    : undefined;
+const exampleLabelOf = (value: string) => {
+    if (value === rdfType) return "rdf:type";
+    return value.startsWith(ex("")) ? `ex:${value.slice(ex("").length)}` : undefined;
+};
 
 const exampleSelection: ComplexPropertySelection = {
     properties: [
@@ -61,10 +66,13 @@ const exampleSelection: ComplexPropertySelection = {
         { id: "p7", alternatives: [[ex("knows"), ex("worksAt"), ex("name")]], mandatory: false },
         { id: "p8", alternatives: [[ex("worksAt")], [ex("memberOf")]], alias: "employer", mandatory: false },
         { id: "p9", alternatives: [[ex("livesIn")]], mandatory: false },
+        { id: "p10", alternatives: [[rdfType]], mandatory: false },
+        { id: "p11", alternatives: [[ex("knows"), rdfType]], mandatory: false },
+        { id: "p12", alternatives: [[ex("knows"), ex("worksAt"), rdfType]], mandatory: false },
     ],
     constraints: [
-        { subType: "rdfType", id: "c1", target: { kind: "subject" }, value: { kind: "literal", value: ex("Person") } },
-        { subType: "rdfType", id: "c2", negated: true, target: { kind: "subject" }, value: { kind: "literal", value: ex("Organization") } },
+        { subType: "equals", id: "c1", target: { kind: "property", propertyId: "p10" }, value: { kind: "literal", value: ex("Person") } },
+        { subType: "equals", id: "c2", negated: true, target: { kind: "property", propertyId: "p10" }, value: { kind: "literal", value: ex("Organization") } },
         {
             subType: "group", id: "g1", operator: "or", children: [
                 { subType: "langEquals", id: "c3", target: { kind: "property", propertyId: "p1" }, value: { kind: "literal", value: "en" } },
@@ -75,7 +83,7 @@ const exampleSelection: ComplexPropertySelection = {
             subType: "group", id: "g2", operator: "or", children: [
                 {
                     subType: "group", id: "g3", operator: "and", children: [
-                        { subType: "rdfType", id: "c5", target: { kind: "property", propertyId: "p4" }, value: { kind: "literal", value: ex("Person") } },
+                        { subType: "equals", id: "c5", target: { kind: "property", propertyId: "p11" }, value: { kind: "literal", value: ex("Person") } },
                         {
                             subType: "group", id: "g4", operator: "or", children: [
                                 { subType: "langMatches", id: "c6", target: { kind: "property", propertyId: "p5" }, value: { kind: "literal", value: "en" } },
@@ -84,7 +92,7 @@ const exampleSelection: ComplexPropertySelection = {
                         },
                     ],
                 },
-                { subType: "rdfType", id: "c8", negated: true, target: { kind: "property", propertyId: "p6" }, value: { kind: "literal", value: ex("Organization") } },
+                { subType: "equals", id: "c8", negated: true, target: { kind: "property", propertyId: "p12" }, value: { kind: "literal", value: ex("Organization") } },
             ],
         },
         { subType: "group", id: "g5", operator: "and", negated: true, children: [] },
@@ -298,7 +306,7 @@ export const SwitchArgumentKind: Story = {
                 defaultSelection={{
                     properties: [{ id: "p1", alternatives: [["worksAt"]], mandatory: false }],
                     constraints: [{
-                        subType: "rdfType",
+                        subType: "equals",
                         id: "c1",
                         target: { kind: "subject" },
                         value: { kind: "literal", value: "Organization" },
@@ -307,7 +315,7 @@ export const SwitchArgumentKind: Story = {
             />
         );
 
-        await user.click(canvas.getByRole("button", { name: /^Edit constraint Type/ }));
+        await user.click(canvas.getByRole("button", { name: /^Edit constraint Equals/ }));
 
         await step("Point the target at a property", async () => {
             await user.click(canvas.getByRole("combobox", { name: "Target item: property" }));
@@ -340,7 +348,7 @@ export const RemovePropertyRemovesConstraints: Story = {
                         { id: "p2", alternatives: [["name"]], mandatory: false },
                     ],
                     constraints: [
-                        { subType: "rdfType", id: "c1", target: { kind: "property", propertyId: "p1" }, value: { kind: "literal", value: "Person" } },
+                        { subType: "equals", id: "c1", target: { kind: "property", propertyId: "p1" }, value: { kind: "literal", value: "Person" } },
                         { subType: "langEquals", id: "c2", target: { kind: "property", propertyId: "p2" }, value: { kind: "literal", value: "en" } },
                     ],
                 }}
@@ -378,7 +386,7 @@ export const SuggestionTargets: Story = {
             <SelectionJsonProbe
                 defaultSelection={{
                     properties: [{ id: "p1", alternatives: [["a"], ["b", ""]], mandatory: false }],
-                    constraints: [{ subType: "rdfType", id: "c1", target: { kind: "subject" }, value: { kind: "literal", value: "" } }],
+                    constraints: [{ subType: "equals", id: "c1", target: { kind: "subject" }, value: { kind: "literal", value: "" } }],
                 }}
                 suggestionsFetcher={async (ctx) => {
                     targets.push(ctx.target);
@@ -397,8 +405,8 @@ export const SuggestionTargets: Story = {
             await user.keyboard("{Escape}");
             await user.click(canvas.getByRole("button", { name: "Up one level" }));
             await user.click(canvas.getByRole("button", { name: /^Edit constraint/ }));
-            await user.click(canvas.getByRole("combobox", { name: "Expected type: literal value" }));
-            expect(targets).toContainEqual({ kind: "constraintArg", constraintId: "c1", subType: "rdfType", arg: "value" });
+            await user.click(canvas.getByRole("combobox", { name: "Expected value: literal value" }));
+            expect(targets).toContainEqual({ kind: "constraintArg", constraintId: "c1", subType: "equals", arg: "value" });
         });
     },
 };
@@ -469,7 +477,7 @@ export const Ungroup: Story = {
     play: async ({ mount, userEvent, step }) => {
         const user = userEvent.setup({});
         const leaf = (id: string) => ({
-            subType: "rdfType" as const, id, target: { kind: "subject" as const }, value: { kind: "literal" as const, value: id },
+            subType: "equals" as const, id, target: { kind: "subject" as const }, value: { kind: "literal" as const, value: id },
         });
         const canvas = await mount(
             <SelectionJsonProbe
@@ -511,7 +519,7 @@ export const RemovingNestedConstraint: Story = {
                     constraints: [{
                         subType: "group", id: "g1", operator: "and", children: [{
                             subType: "group", id: "g2", operator: "or", children: [
-                                { subType: "rdfType", id: "c1", target: { kind: "subject" }, value: { kind: "literal", value: "T" } },
+                                { subType: "equals", id: "c1", target: { kind: "subject" }, value: { kind: "literal", value: "T" } },
                             ],
                         }],
                     }],
@@ -520,7 +528,7 @@ export const RemovingNestedConstraint: Story = {
         );
 
         await step("Breadcrumb lists the groups", async () => {
-            await user.click(canvas.getByRole("button", { name: /^Edit constraint Type/ }));
+            await user.click(canvas.getByRole("button", { name: /^Edit constraint Equals/ }));
             const nav = canvas.getByRole("navigation", { name: "breadcrumb" });
             expect(within(nav).getByRole("button", { name: "AND group" })).toBeInTheDocument();
             expect(within(nav).getByRole("button", { name: "OR group" })).toBeInTheDocument();

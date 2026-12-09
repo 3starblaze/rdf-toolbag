@@ -77,7 +77,7 @@ export type SuggestionTarget =
     | {
         kind: "constraintArg",
         constraintId: string,
-        /** `subType` of the constraint, e.g. "rdfType". */
+        /** `subType` of the constraint, e.g. "equals". */
         subType: Constraint["subType"],
         /** Name of the argument within the constraint, e.g. "target" or "value". */
         arg: string,

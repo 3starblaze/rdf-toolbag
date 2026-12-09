@@ -1,11 +1,11 @@
 import { ArgEditor } from "../common/ArgEditor";
 import type { ConstraintEditViewProps } from "../types";
-import type { RdfTypeConstraint } from "./types";
+import type { EqualsConstraint } from "./types";
 
-export default function RdfTypeEditView({
+export default function EqualsEditView({
     constraint,
     onConstraintChange,
-}: ConstraintEditViewProps<RdfTypeConstraint>) {
+}: ConstraintEditViewProps<EqualsConstraint>) {
     return (
         <>
             <ArgEditor
@@ -21,7 +21,7 @@ export default function RdfTypeEditView({
                 literalPlaceholder="Enter property or URI"
             />
             <ArgEditor
-                title="Expected type"
+                title="Expected value"
                 arg={constraint.value}
                 onArgChange={(value) => onConstraintChange({ ...constraint, value })}
                 suggestionTarget={{
@@ -30,7 +30,7 @@ export default function RdfTypeEditView({
                     subType: constraint.subType,
                     arg: "value",
                 }}
-                literalPlaceholder="Enter type"
+                literalPlaceholder="Enter URI or text"
             />
         </>
     );

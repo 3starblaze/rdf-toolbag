@@ -4,7 +4,7 @@ import type { LabelOf } from "../util";
 
 /** Fields every constraint has. */
 export interface ConstraintBase {
-    /** Unique key of the constraint kind, e.g. "rdfType". Used for serialization. */
+    /** Unique key of the constraint kind, e.g. "equals". Used for serialization. */
     subType: string,
     /** Identifier of this constraint. Unique among all constraints and groups of a selection. */
     id: string,

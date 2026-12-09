@@ -45,9 +45,6 @@ function makeCommonAssertions(query: string, varInfos: VarInfo[]) {
     expectCorrectOptionalPosition(query);
 }
 
-/** `a` is written out in full by the query generator. */
-const rdfTypeIri = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
-
 /** Collapses whitespace and trailing dots so that generated queries can be matched as strings. */
 function compact(query: string): string {
     return query.replace(/\s+/g, " ").replace(/ \.(?= |$)/g, "");
@@ -184,35 +181,65 @@ describe("formatQuery properties", () => {
 });
 
 describe("formatQuery constraints", () => {
-    const rdfType = (target: Constraint["target"], value: Constraint["value"]): Constraint =>
-        ({ subType: "rdfType", id: "c1", target, value });
+    const equals = (target: Constraint["target"], value: Constraint["value"]): Constraint =>
+        ({ subType: "equals", id: "c1", target, value });
     const langEquals = (target: Constraint["target"], value: Constraint["value"]): Constraint =>
         ({ subType: "langEquals", id: "c2", target, value });
     const langMatches = (target: Constraint["target"], value: Constraint["value"]): Constraint =>
         ({ subType: "langMatches", id: "c3", target, value });
 
-    test("rdfType with subject and literal", () => {
+    test("equals compares rdf:type property with an IRI", () => {
+        const rdfType = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
         const { compacted } = run({
-            properties: [],
-            constraints: [rdfType({ kind: "subject" }, { kind: "literal", value: "http://Person" })],
+            properties: [prop("p1", [rdfType])],
+            constraints: [equals({ kind: "property", propertyId: "p1" }, { kind: "literal", value: "http://Person" })],
         });
 
-        expect(compacted).toContain(`EXISTS { ?this ${rdfTypeIri} <http://Person> }`);
+        expect(compacted).toContain(`OPTIONAL { ?this <${rdfType}> ?type }`);
+        expect(compacted).toContain("FILTER ( ( BOUND( ?type ) && ( ?type = <http://Person> ) ) )");
+        expect(compacted).not.toContain("EXISTS");
+    });
+
+    test("equals with a non-IRI literal compares with a string literal", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://name"])],
+            constraints: [equals({ kind: "property", propertyId: "p1" }, { kind: "literal", value: "Alice" })],
+        });
+
+        expect(compacted).toContain('?name = "Alice"');
+    });
+
+    test("equals with subject and IRI literal", () => {
+        const { compacted } = run({
+            properties: [],
+            constraints: [equals({ kind: "subject" }, { kind: "literal", value: "urn:example:a" })],
+        });
+
+        expect(compacted).toContain("FILTER ( ( ?this = <urn:example:a> ) )");
         expect(compacted).not.toContain("BOUND");
     });
 
-    test("rdfType with properties as both arguments", () => {
+    test("equals with properties as both arguments guards both", () => {
         const { compacted } = run({
-            properties: [prop("p1", ["http://friend"]), prop("p2", ["http://friendType"])],
+            properties: [prop("p1", ["http://friend"]), prop("p2", ["http://friendOf"])],
             constraints: [
-                rdfType({ kind: "property", propertyId: "p1" }, { kind: "property", propertyId: "p2" }),
+                equals({ kind: "property", propertyId: "p1" }, { kind: "property", propertyId: "p2" }),
             ],
         });
 
-        expect(compacted).toContain(`?friend ${rdfTypeIri} ?friendType`);
-        // NOTE: Unbound variables would match anything inside EXISTS
         expect(compacted).toContain("BOUND( ?friend )");
-        expect(compacted).toContain("BOUND( ?friendType )");
+        expect(compacted).toContain("BOUND( ?friendOf )");
+        expect(compacted).toContain("?friend = ?friendOf");
+    });
+
+    test("negated equals keeps items without the property", () => {
+        const { compacted } = run({
+            properties: [prop("p1", ["http://type"])],
+            constraints: [{ ...equals({ kind: "property", propertyId: "p1" }, { kind: "literal", value: "http://T" }), negated: true }],
+        });
+
+        // NOTE: Without the BOUND guard the comparison would be an error, which ! keeps as an error
+        expect(compacted).toContain("! ( BOUND( ?type ) && ( ?type = <http://T> ) )");
     });
 
     test("langEquals with property and literal", () => {
@@ -246,9 +273,9 @@ describe("formatQuery constraints", () => {
         const { compacted } = run({
             properties: [prop("p1", [""])],
             constraints: [
-                rdfType({ kind: "subject" }, { kind: "literal", value: "" }),
+                equals({ kind: "subject" }, { kind: "literal", value: "" }),
                 langEquals({ kind: "property", propertyId: "p1" }, { kind: "literal", value: "en" }),
-                rdfType({ kind: "property", propertyId: "removed" }, { kind: "literal", value: "http://T" }),
+                equals({ kind: "property", propertyId: "removed" }, { kind: "literal", value: "http://T" }),
             ],
         });
 
@@ -276,12 +303,12 @@ describe("formatQuery constraint tree", () => {
             properties,
             constraints: [
                 lang("c1", "en"),
-                { subType: "rdfType", id: "c2", target: { kind: "subject" }, value: lit("http://T") },
+                { subType: "equals", id: "c2", target: { kind: "subject" }, value: lit("http://T") },
             ],
         });
 
         expect(filterCount(query)).toEqual(1);
-        expect(compacted).toMatch(/LANG\( \?label \) = "en" \) && .*EXISTS/);
+        expect(compacted).toMatch(/LANG\( \?label \) = "en" \) && \( \?this = <http:\/\/T> \)/);
     });
 
     test("OR group is combined with ||", () => {
